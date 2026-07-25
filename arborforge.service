@@ -1,0 +1,15 @@
+[Unit]
+Description=ArborForge - Web File Manager
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/arborforge/env
+ExecStart=/usr/local/bin/arborforge
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+AmbientCapabilities=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
+
+[Install]
+WantedBy=multi-user.target
