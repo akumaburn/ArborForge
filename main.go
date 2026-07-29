@@ -44,7 +44,7 @@ func main() {
 	mux := http.NewServeMux()
 
 	// Auth routes
-	mux.HandleFunc("/api/login", loginHandler(authMgr))
+	mux.HandleFunc("/api/login", loginHandler(authMgr, cfg.SessionTTL))
 	mux.HandleFunc("/api/logout", logoutHandler(authMgr))
 	mux.HandleFunc("/api/check", checkAuthHandler(authMgr))
 
@@ -102,7 +102,7 @@ func main() {
 	server.Close()
 }
 
-func loginHandler(auth *auth.Manager) http.HandlerFunc {
+func loginHandler(auth *auth.Manager, sessionTTL int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
 			api.WriteJSON(w, http.StatusMethodNotAllowed, api.APIResponse{
@@ -136,7 +136,7 @@ func loginHandler(auth *auth.Manager) http.HandlerFunc {
 			Path:     "/",
 			HttpOnly: true,
 			SameSite: http.SameSiteLaxMode,
-			MaxAge:   86400,
+			MaxAge:   sessionTTL,
 		})
 
 		api.WriteJSON(w, http.StatusOK, api.APIResponse{

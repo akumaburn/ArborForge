@@ -20,7 +20,7 @@ type Config struct {
 func Load() (*Config, error) {
 	cfg := &Config{
 		Port:        8080,
-		SessionTTL:  86400,
+		SessionTTL:  604800,
 		ThumbDir:    "/tmp/arborforge-thumbs",
 		LogRequests: true,
 		AllowRoot:   false,

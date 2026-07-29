@@ -327,6 +327,7 @@ body {
 .modal-overlay .modal-info .filename { font-weight: 600; font-size: 14px; }
 .modal-overlay .modal-info .details { font-size: 12px; color: var(--text3); }
 .modal-overlay .modal-info .actions { display: flex; gap: 8px; }
+.modal-overlay .modal-info .actions .active { background: var(--accent); border-color: var(--accent); color: white; }
 
 /* Context Menu */
 .context-menu {

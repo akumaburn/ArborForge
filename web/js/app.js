@@ -116,10 +116,13 @@ const State = {
   clipboard: null,
 
   init() {
-    const saved = localStorage.getItem('arborforge-view');
-    if (saved) this.view = saved;
+    const view = localStorage.getItem('arborforge-view');
+    if (view) this.view = view;
+    const path = localStorage.getItem('arborforge-path');
+    if (path) this.path = path;
   },
   saveView() { localStorage.setItem('arborforge-view', this.view); },
+  savePath() { localStorage.setItem('arborforge-path', this.path); },
   clearSelection() { this.selected.clear(); },
   toggleSelect(name) {
     if (this.selected.has(name)) this.selected.delete(name);
@@ -302,46 +305,87 @@ let currentPreviewIndex = -1;
 let previewFiles = [];
 let previewOverlay = null;
 let previewKeyHandler = null;
+let previewShuffleActive = false;
+let previewShuffleRecent = [];
 
 function getCurrentPreviewFile() {
   return previewFiles[currentPreviewIndex] || null;
 }
 
+function setupVideoElement(video) {
+  if (!video || video.tagName !== 'VIDEO') return;
+  video.loop = !previewShuffleActive;
+  if (previewShuffleActive) {
+    video.removeEventListener('ended', onShuffleEnded);
+    video.addEventListener('ended', onShuffleEnded);
+  } else {
+    video.removeEventListener('ended', onShuffleEnded);
+  }
+}
+
+function onShuffleEnded() {
+  if (!previewShuffleActive || previewFiles.length < 2) return;
+  const videoIndices = previewFiles
+    .map(function(f, i) { return f.mimeType && f.mimeType.startsWith('video/') ? i : -1; })
+    .filter(function(i) { return i >= 0; });
+  if (videoIndices.length < 2) { previewShuffleActive = false; return; }
+  var pool = videoIndices.filter(function(i) { return previewShuffleRecent.indexOf(i) < 0; });
+  var pick;
+  if (pool.length === 0) {
+    previewShuffleRecent.length = 0;
+    pick = videoIndices[Math.floor(Math.random() * videoIndices.length)];
+  } else {
+    pick = pool[Math.floor(Math.random() * pool.length)];
+  }
+  previewShuffleRecent.push(pick);
+  var maxRecent = Math.max(3, Math.floor(videoIndices.length / 2));
+  if (previewShuffleRecent.length > maxRecent) previewShuffleRecent.shift();
+  currentPreviewIndex = pick;
+  refreshPreviewContent();
+}
+
 function refreshPreviewContent() {
-  const file = getCurrentPreviewFile();
+  var file = getCurrentPreviewFile();
   if (!file) { closePreview(); return; }
 
-  const header = previewOverlay.querySelector('.modal-info .filename');
-  const details = previewOverlay.querySelector('.modal-info .details');
-  const contentArea = previewOverlay.querySelector('.preview-content');
+  var header = previewOverlay.querySelector('.modal-info .filename');
+  var details = previewOverlay.querySelector('.modal-info .details');
+  var contentArea = previewOverlay.querySelector('.preview-content');
+  var shuffleBtn = previewOverlay.querySelector('#preview-shuffle');
 
   header.textContent = file.name;
-  details.textContent = `${formatSize(file.size)} · ${file.mimeType || 'Unknown'}`;
+  details.textContent = formatSize(file.size) + ' \u00B7 ' + (file.mimeType || 'Unknown');
+  if (shuffleBtn) shuffleBtn.classList.toggle('active', previewShuffleActive);
 
-  const isImage = file.mimeType?.startsWith('image/');
-  const isVideo = file.mimeType?.startsWith('video/');
+  var isImage = file.mimeType && file.mimeType.startsWith('image/');
+  var isVideo = file.mimeType && file.mimeType.startsWith('video/');
 
-  let contentHtml = '';
+  var contentHtml = '';
   if (isImage) {
-    contentHtml = `<img src="${API.streamUrl(file.path)}" alt="${escapeHtml(file.name)}" draggable="false">`;
+    contentHtml = '<img src="' + API.streamUrl(file.path) + '" alt="' + escapeHtml(file.name) + '" draggable="false">';
   } else if (isVideo) {
-    contentHtml = `<video src="${API.streamUrl(file.path)}" controls autoplay loop preload="metadata" key="preview-${currentPreviewIndex}"></video>`;
+    contentHtml = '<video src="' + API.streamUrl(file.path) + '" controls autoplay preload="metadata"></video>';
   } else {
-    contentHtml = `<div style="padding:40px;text-align:center;color:var(--text2)">
-      <div style="font-size:64px;margin-bottom:16px">${extIcon(file.name, file.isDir)}</div>
-      <div>${escapeHtml(file.name)}</div>
-      <div style="font-size:12px;margin-top:8px">Preview not available for this file type</div>
-    </div>`;
+    contentHtml = '<div style="padding:40px;text-align:center;color:var(--text2)">' +
+      '<div style="font-size:64px;margin-bottom:16px">' + extIcon(file.name, file.isDir) + '</div>' +
+      '<div>' + escapeHtml(file.name) + '</div>' +
+      '<div style="font-size:12px;margin-top:8px">Preview not available for this file type</div>' +
+    '</div>';
   }
   contentArea.innerHTML = contentHtml;
 
-  const prevBtn = previewOverlay.querySelector('#preview-prev');
-  const nextBtn = previewOverlay.querySelector('#preview-next');
+  var video = contentArea.querySelector('video');
+  setupVideoElement(video);
+
+  var prevBtn = previewOverlay.querySelector('#preview-prev');
+  var nextBtn = previewOverlay.querySelector('#preview-next');
   if (prevBtn) prevBtn.style.display = currentPreviewIndex > 0 ? '' : 'none';
   if (nextBtn) nextBtn.style.display = currentPreviewIndex < previewFiles.length - 1 ? '' : 'none';
 }
 
 function closePreview() {
+  previewShuffleActive = false;
+  previewShuffleRecent.length = 0;
   if (previewOverlay) {
     document.removeEventListener('keydown', previewKeyHandler);
     previewOverlay.remove();
@@ -349,280 +393,78 @@ function closePreview() {
   }
 }
 
-const MASS_PAGE_SIZE = 9;
-
-function openMassPreview() {
-  closePreview();
-  const mediaFiles = State.files.filter(f => {
-    if (f.isDir) return false;
-    const m = f.mimeType || '';
-    return m.startsWith('image/') || m.startsWith('video/');
-  });
-  if (mediaFiles.length === 0) { Toast.info('No media files in this folder'); return; }
-
-  const checked = new Set();
-  let lastClickedIdx = -1;
-  let currentPage = 0;
-  const totalPages = Math.ceil(mediaFiles.length / MASS_PAGE_SIZE);
-  let gridCols = 3;
-
-  const overlay = document.createElement('div');
-  overlay.className = 'mass-preview-overlay';
-  const grid = document.createElement('div');
-  grid.className = 'mass-preview-grid';
-
-  function pageStart() { return currentPage * MASS_PAGE_SIZE; }
-  function pageEnd() { return Math.min(pageStart() + MASS_PAGE_SIZE, mediaFiles.length); }
-  function pageFiles() { return mediaFiles.slice(pageStart(), pageEnd()); }
-
-  function layoutGrid(files) {
-    if (files.length === 0) return;
-    const headerH = overlay.querySelector('.mass-preview-header')?.offsetHeight || 48;
-    const barH = overlay.querySelector('.mass-preview-bar')?.offsetHeight || 48;
-    const gap = 10;
-    const pad = 12;
-    const availW = window.innerWidth - pad * 2;
-    const availH = window.innerHeight - headerH - barH - pad * 2;
-    const numRows = Math.ceil(files.length / gridCols);
-    const rowGapTotal = (numRows - 1) * gap;
-    const colGapTotal = (gridCols - 1) * gap;
-    const cellH = Math.floor((availH - rowGapTotal) / numRows);
-    const cellW = Math.floor((availW - colGapTotal) / gridCols);
-    grid.style.gridTemplateColumns = `repeat(${gridCols}, ${cellW}px)`;
-    grid.style.gridAutoRows = `${cellH}px`;
-  }
-
-  async function estimateCols() {
-    const files = pageFiles();
-    if (files.length === 0) return;
-    const f = files[0];
-    try {
-      if (f.mimeType?.startsWith('video/')) {
-        const v = document.createElement('video');
-        v.preload = 'metadata'; v.muted = true;
-        v.src = API.streamUrl(f.path);
-        await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = rej; setTimeout(rej, 5000); });
-        const ar = v.videoWidth / v.videoHeight;
-        v.remove();
-        gridCols = ar < 0.75 ? 2 : ar > 1.8 ? 4 : 3;
-      } else {
-        const img = new Image();
-        img.src = API.thumbnail(f.path, 320);
-        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; setTimeout(rej, 5000); });
-        const ar = img.naturalWidth / img.naturalHeight;
-        gridCols = ar < 0.75 ? 2 : ar > 1.8 ? 4 : 3;
-      }
-    } catch { gridCols = 3; }
-  }
-
-  function render() {
-    const files = pageFiles();
-    const offset = pageStart();
-    grid.innerHTML = '';
-
-    for (let i = 0; i < files.length; i++) {
-      const fi = files[i];
-      const globalIdx = offset + i;
-      const isVideo = fi.mimeType?.startsWith('video/');
-      const isChecked = checked.has(globalIdx) ? ' checked' : '';
-      const thumbSrc = API.thumbnail(fi.path, 320);
-
-      const item = document.createElement('div');
-      item.className = `mass-preview-item${isChecked}`;
-      item.dataset.idx = globalIdx;
-      item.innerHTML = `
-        <div class="check-wrap"><input type="checkbox"${isChecked ? ' checked' : ''}></div>
-        ${isVideo
-          ? `<video class="preview-media" src="${API.streamUrl(fi.path)}" muted loop preload="metadata" playsinline></video>`
-          : `<img class="preview-media" src="${thumbSrc}" alt="${escapeHtml(fi.name)}" loading="lazy">`
-        }
-        <div class="file-label">${escapeHtml(fi.name)}</div>`;
-      grid.appendChild(item);
-    }
-
-    const showPrev = currentPage > 0;
-    const showNext = currentPage < totalPages - 1;
-
-    overlay.innerHTML = `
-      <div class="mass-preview-header">
-        <button class="btn" id="mass-preview-close">&times;</button>
-        <h2>Media Preview</h2>
-        <span class="count">${mediaFiles.length} file${mediaFiles.length !== 1 ? 's' : ''}</span>
-        <div class="spacer"></div>
-        <button class="btn" id="mass-prev-page"${showPrev ? '' : ' disabled'}>Prev</button>
-        <span class="mass-page-label" style="font-size:12px;color:var(--text3)">${currentPage + 1}/${totalPages}</span>
-        <button class="btn" id="mass-next-page"${showNext ? '' : ' disabled'}>Next</button>
-        <button class="btn" id="mass-select-all">Select All</button>
-        <button class="btn" id="mass-deselect-all">Clear</button>
-      </div>`;
-    overlay.appendChild(grid);
-    const bar = document.createElement('div');
-    bar.className = 'mass-preview-bar';
-    bar.innerHTML = `
-      <span class="selected-count" id="mass-selected-count">${checked.size} selected</span>
-      <div class="spacer"></div>
-      <button class="btn btn-danger" id="mass-delete-btn"${checked.size === 0 ? ' disabled' : ''}>
-        Delete Selected (${checked.size})
-      </button>`;
-    overlay.appendChild(bar);
-    document.body.appendChild(overlay);
-
-    layoutGrid(files);
-
-    overlay.querySelector('#mass-preview-close').onclick = () => overlay.remove();
-    overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
-    overlay.querySelector('#mass-prev-page').onclick = () => {
-      if (currentPage > 0) { currentPage--; overlay.remove(); render(); }
-    };
-    overlay.querySelector('#mass-next-page').onclick = () => {
-      if (currentPage < totalPages - 1) { currentPage++; overlay.remove(); render(); }
-    };
-    overlay.querySelector('#mass-select-all').onclick = () => {
-      checked.clear();
-      mediaFiles.forEach((_, i) => checked.add(i));
-      overlay.remove(); render();
-    };
-    overlay.querySelector('#mass-deselect-all').onclick = () => {
-      checked.clear();
-      overlay.remove(); render();
-    };
-
-    const deleteBtn = overlay.querySelector('#mass-delete-btn');
-    deleteBtn.onclick = async () => {
-      const indices = [...checked].sort((a, b) => b - a);
-      const paths = indices.map(i => mediaFiles[i].path);
-      if (!confirm(`Delete ${paths.length} file${paths.length !== 1 ? 's' : ''}?`)) return;
-      deleteBtn.disabled = true; deleteBtn.textContent = 'Deleting...';
-      const res = await API.delete(paths, false);
-      if (res.success) {
-        for (const i of indices) mediaFiles.splice(i, 1);
-        checked.clear();
-        if (currentPage >= Math.ceil(mediaFiles.length / MASS_PAGE_SIZE))
-          currentPage = Math.max(0, Math.ceil(mediaFiles.length / MASS_PAGE_SIZE) - 1);
-        Toast.success(`Deleted ${paths.length} file${paths.length !== 1 ? 's' : ''}`);
-        if (mediaFiles.length === 0) { overlay.remove(); refresh(); return; }
-        overlay.remove(); render(); refresh();
-      } else {
-        deleteBtn.disabled = false;
-        deleteBtn.textContent = `Delete Selected (${checked.size})`;
-        Toast.error(res.error || 'Delete failed');
-      }
-    };
-
-    const countEl = overlay.querySelector('#mass-selected-count');
-    grid.querySelectorAll('.mass-preview-item').forEach(el => {
-      const idx = parseInt(el.dataset.idx);
-      const cb = el.querySelector('input[type=checkbox]');
-      const media = el.querySelector('.preview-media');
-
-      if (media && media.tagName === 'VIDEO') {
-        media.play().catch(() => {});
-        el.addEventListener('mouseenter', () => { media.muted = false; });
-        el.addEventListener('mouseleave', () => { media.muted = true; });
-      }
-
-      el.addEventListener('click', (e) => {
-        if (e.target.tagName === 'INPUT') return;
-        if (e.shiftKey && lastClickedIdx >= 0) {
-          const start = Math.min(lastClickedIdx, idx);
-          const end = Math.max(lastClickedIdx, idx);
-          for (let j = start; j <= end; j++) checked.add(j);
-        } else {
-          if (checked.has(idx)) checked.delete(idx); else checked.add(idx);
-        }
-        lastClickedIdx = idx;
-        grid.querySelectorAll('.mass-preview-item').forEach(item => {
-          const i = parseInt(item.dataset.idx);
-          const c = item.querySelector('input[type=checkbox]');
-          const isCh = checked.has(i);
-          item.classList.toggle('checked', isCh); c.checked = isCh;
-        });
-        countEl.textContent = `${checked.size} selected`;
-        deleteBtn.disabled = checked.size === 0;
-        deleteBtn.textContent = `Delete Selected (${checked.size})`;
-      });
-
-      cb.addEventListener('change', () => {
-        if (cb.checked) checked.add(idx); else checked.delete(idx);
-        el.classList.toggle('checked', cb.checked);
-        countEl.textContent = `${checked.size} selected`;
-        deleteBtn.disabled = checked.size === 0;
-        deleteBtn.textContent = `Delete Selected (${checked.size})`;
-      });
-    });
-  }
-
-  estimateCols().then(render);
-}
-
 function openPreview(files, index) {
   previewFiles = files || [];
   currentPreviewIndex = index;
-  const file = getCurrentPreviewFile();
+  var file = getCurrentPreviewFile();
   if (!file) return;
 
   closePreview();
 
-  const isImage = file.mimeType?.startsWith('image/');
-  const isVideo = file.mimeType?.startsWith('video/');
+  var isImage = file.mimeType && file.mimeType.startsWith('image/');
+  var isVideo = file.mimeType && file.mimeType.startsWith('video/');
 
-  const overlay = document.createElement('div');
+  var overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
   overlay.id = 'preview-overlay';
   previewOverlay = overlay;
 
-  let contentHtml = '';
+  var contentHtml = '';
   if (isImage) {
-    contentHtml = `<img src="${API.streamUrl(file.path)}" alt="${escapeHtml(file.name)}" draggable="false">`;
+    contentHtml = '<img src="' + API.streamUrl(file.path) + '" alt="' + escapeHtml(file.name) + '" draggable="false">';
   } else if (isVideo) {
-    contentHtml = `<video src="${API.streamUrl(file.path)}" controls autoplay loop preload="metadata"></video>`;
+    contentHtml = '<video src="' + API.streamUrl(file.path) + '" controls autoplay preload="metadata"></video>';
   } else {
-    contentHtml = `<div style="padding:40px;text-align:center;color:var(--text2)">
-      <div style="font-size:64px;margin-bottom:16px">${extIcon(file.name, file.isDir)}</div>
-      <div>${escapeHtml(file.name)}</div>
-      <div style="font-size:12px;margin-top:8px">Preview not available for this file type</div>
-    </div>`;
+    contentHtml = '<div style="padding:40px;text-align:center;color:var(--text2)">' +
+      '<div style="font-size:64px;margin-bottom:16px">' + extIcon(file.name, file.isDir) + '</div>' +
+      '<div>' + escapeHtml(file.name) + '</div>' +
+      '<div style="font-size:12px;margin-top:8px">Preview not available for this file type</div>' +
+    '</div>';
   }
 
-  overlay.innerHTML = `
-    <div style="position:relative">
-      <button class="modal-close" id="preview-close">&times;</button>
-      ${files.length > 1 ? `<button class="modal-nav prev" id="preview-prev">&#8249;</button>` : ''}
-      <div class="preview-content">${contentHtml}</div>
-      ${files.length > 1 ? `<button class="modal-nav next" id="preview-next">&#8250;</button>` : ''}
-      <div class="modal-info">
-        <div>
-          <div class="filename">${escapeHtml(file.name)}</div>
-          <div class="details">${formatSize(file.size)} &middot; ${file.mimeType || 'Unknown'}</div>
-        </div>
-        <div class="actions">
-          <button class="btn" id="preview-download">Download</button>
-          <button class="btn" id="preview-delete">Delete</button>
-          <button class="btn" id="preview-info-btn">Info</button>
-        </div>
-      </div>
-    </div>`;
+  overlay.innerHTML =
+    '<div style="position:relative">' +
+      '<button class="modal-close" id="preview-close">&times;</button>' +
+      (files.length > 1 ? '<button class="modal-nav prev" id="preview-prev">&#8249;</button>' : '') +
+      '<div class="preview-content">' + contentHtml + '</div>' +
+      (files.length > 1 ? '<button class="modal-nav next" id="preview-next">&#8250;</button>' : '') +
+      '<div class="modal-info">' +
+        '<div>' +
+          '<div class="filename">' + escapeHtml(file.name) + '</div>' +
+          '<div class="details">' + formatSize(file.size) + ' \u00B7 ' + (file.mimeType || 'Unknown') + '</div>' +
+        '</div>' +
+        '<div class="actions">' +
+          '<button class="btn" id="preview-download">Download</button>' +
+          '<button class="btn" id="preview-delete">Delete</button>' +
+          '<button class="btn" id="preview-info-btn">Info</button>' +
+          '<button class="btn" id="preview-shuffle">Shuffle</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
 
   document.body.appendChild(overlay);
 
-  const navTo = (newIndex) => {
+  var video = overlay.querySelector('video');
+  setupVideoElement(video);
+
+  function navTo(newIndex) {
     currentPreviewIndex = newIndex;
     refreshPreviewContent();
-  };
+  }
 
   overlay.querySelector('#preview-close').onclick = closePreview;
-  overlay.querySelector('#preview-download').onclick = () => {
-    const f = getCurrentPreviewFile();
+  overlay.querySelector('#preview-download').onclick = function() {
+    var f = getCurrentPreviewFile();
     if (!f) return;
-    const a = document.createElement('a');
+    var a = document.createElement('a');
     a.href = API.downloadUrl(f.path);
     a.download = f.name;
     a.click();
   };
-  overlay.querySelector('#preview-delete').onclick = async () => {
-    const f = getCurrentPreviewFile();
-    if (!f || !confirm(`Delete "${f.name}"?`)) return;
-    const res = await API.delete([f.path], false);
+  overlay.querySelector('#preview-delete').onclick = async function() {
+    var f = getCurrentPreviewFile();
+    if (!f || !confirm('Delete "' + f.name + '"?')) return;
+    var res = await API.delete([f.path], false);
     if (res.success) {
       previewFiles.splice(currentPreviewIndex, 1);
       if (previewFiles.length === 0) { closePreview(); refresh(); return; }
@@ -633,46 +475,50 @@ function openPreview(files, index) {
       Toast.error(res.error || 'Delete failed');
     }
   };
-  overlay.querySelector('#preview-info-btn')?.addEventListener('click', async () => {
-    const f = getCurrentPreviewFile();
+  overlay.querySelector('#preview-info-btn').addEventListener('click', async function() {
+    var f = getCurrentPreviewFile();
     if (!f) return;
-    const info = await API.info(f.path);
+    var info = await API.info(f.path);
     if (info.success) {
-      const d = info.data.file;
+      var d = info.data.file;
       alert([
-        `Name: ${d.name}`,
-        `Size: ${formatSize(d.size)}`,
-        `Modified: ${formatDate(d.modTime)}`,
-        `Type: ${d.mimeType || 'Folder'}`,
-        `Mode: ${d.mode}`,
+        'Name: ' + d.name,
+        'Size: ' + formatSize(d.size),
+        'Modified: ' + formatDate(d.modTime),
+        'Type: ' + (d.mimeType || 'Folder'),
+        'Mode: ' + d.mode,
       ].join('\n'));
     }
   });
+  overlay.querySelector('#preview-shuffle').onclick = function() {
+    previewShuffleActive = !previewShuffleActive;
+    previewShuffleRecent.length = 0;
+    refreshPreviewContent();
+  };
 
-  const prevBtn = overlay.querySelector('#preview-prev');
-  const nextBtn = overlay.querySelector('#preview-next');
-  if (prevBtn) prevBtn.onclick = () => { if (currentPreviewIndex > 0) navTo(currentPreviewIndex - 1); };
-  if (nextBtn) nextBtn.onclick = () => { if (currentPreviewIndex < previewFiles.length - 1) navTo(currentPreviewIndex + 1); };
+  var prevBtn = overlay.querySelector('#preview-prev');
+  var nextBtn = overlay.querySelector('#preview-next');
+  if (prevBtn) prevBtn.onclick = function() { if (currentPreviewIndex > 0) navTo(currentPreviewIndex - 1); };
+  if (nextBtn) nextBtn.onclick = function() { if (currentPreviewIndex < previewFiles.length - 1) navTo(currentPreviewIndex + 1); };
 
-  overlay.onclick = (e) => {
+  overlay.onclick = function(e) {
     if (e.target === overlay) closePreview();
   };
 
-  document.addEventListener('keydown', previewKeyHandler = (e) => {
+  previewKeyHandler = function(e) {
     if (e.key === 'Escape') { closePreview(); }
     if (e.key === 'ArrowLeft' && currentPreviewIndex > 0) { navTo(currentPreviewIndex - 1); }
     if (e.key === 'ArrowRight' && currentPreviewIndex < previewFiles.length - 1) { navTo(currentPreviewIndex + 1); }
     if (e.key === 'Delete' || e.key === 'Backspace') {
-      const f = getCurrentPreviewFile();
-      if (f && !f.isDir && confirm(`Delete "${f.name}"?`)) {
-        const btn = overlay.querySelector('#preview-delete');
+      var f = getCurrentPreviewFile();
+      if (f && !f.isDir && confirm('Delete "' + f.name + '"?')) {
+        var btn = overlay.querySelector('#preview-delete');
         if (btn) btn.click();
       }
     }
-  });
-}
-
-/* ==================== RENDERING ==================== */
+  };
+  document.addEventListener('keydown', previewKeyHandler);
+}/* ==================== RENDERING ==================== */
 
 function renderLogin() {
   const app = document.getElementById('app');
@@ -1156,6 +1002,7 @@ async function doSearch(query) {
 
 function navigateTo(path) {
   State.path = path;
+  State.savePath();
   State.clearSelection();
   State.searchResults = null;
   State.searchQuery = '';
