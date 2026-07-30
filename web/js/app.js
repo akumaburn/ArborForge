@@ -51,6 +51,8 @@ const Kb = {
     document.addEventListener('keydown', (e) => {
       const tag = e.target.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      // Skip global shortcuts when a modal overlay is open
+      if (document.querySelector('.modal-overlay, .mass-preview-overlay, .compare-overlay, .dialog-overlay')) return;
       const key = [];
       if (e.ctrlKey || e.metaKey) key.push('Ctrl');
       if (e.shiftKey) key.push('Shift');
@@ -74,6 +76,18 @@ function formatSize(bytes) {
 function formatDate(iso) {
   const d = new Date(iso);
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function scoreColor(s) {
+  if (s <= 0) return '';
+  if (s < 25) return '#e74c3c';
+  if (s < 50) return '#e67e22';
+  if (s < 75) return '#f1c40f';
+  return '#2ecc71';
+}
+function renderScore(rating) {
+  if (!rating || rating <= 0) return '';
+  return '<span class="score-badge" style="background:' + scoreColor(rating) + '">' + rating + '</span>';
 }
 
 function extIcon(name, isDir) {
@@ -108,12 +122,13 @@ const State = {
   path: '/',
   files: [],
   selected: new Set(),
-  sort: 'name',
+  sort: 'date',
   order: 'asc',
   view: 'grid',
   searchQuery: '',
   searchResults: null,
   clipboard: null,
+  ratings: {},
 
   init() {
     const view = localStorage.getItem('arborforge-view');
@@ -143,6 +158,71 @@ const State = {
   selectedFiles() {
     return this.currentFiles().filter(f => this.selected.has(f.name));
   },
+};
+
+const ThumbCache = {
+  cache: {},
+  pending: {},
+  maxConcurrency: 4,
+  queue: [],
+
+  clear() {
+    this.cache = {};
+    this.pending = {};
+    this.queue = [];
+  },
+
+  get(path) { return this.cache[path]; },
+
+  generateVideoThumb(path) {
+    if (this.cache[path]) return Promise.resolve(this.cache[path]);
+    if (this.pending[path]) return this.pending[path];
+    var self = this;
+    var p = new Promise(function(resolve) {
+      var video = document.createElement('video');
+      video.crossOrigin = 'anonymous';
+      video.preload = 'metadata';
+      video.muted = true;
+      video.playsInline = true;
+      video.src = API.streamUrl(path);
+      var timeout = setTimeout(function() { video.remove(); resolve(null); }, 10000);
+      video.onloadedmetadata = function() {
+        video.currentTime = Math.min(0.04, video.duration / 2 || 0.04);
+        video.onseeked = function() {
+          var W = 160, H = Math.round(160 * (video.videoHeight / (video.videoWidth || 1)));
+          var c = document.createElement('canvas');
+          c.width = W; c.height = H;
+          c.getContext('2d').drawImage(video, 0, 0, W, H);
+          video.remove();
+          clearTimeout(timeout);
+          var url = c.toDataURL('image/jpeg', 70);
+          self.cache[path] = url;
+          resolve(url);
+        };
+        video.onerror = function() { video.remove(); clearTimeout(timeout); resolve(null); };
+      };
+      video.onerror = function() { video.remove(); clearTimeout(timeout); resolve(null); };
+    });
+    this.pending[path] = p;
+    return p;
+  },
+
+  generateForFiles(files) {
+    var toGen = files.filter(function(f) {
+      if (f.isDir) return false;
+      var m = f.mimeType || '';
+      if (m.startsWith('video/')) return !this.cache[f.path];
+      return false;
+    }, this);
+    if (toGen.length === 0) return;
+    var idx = 0;
+    function next() {
+      if (idx >= toGen.length) return;
+      var f = toGen[idx++];
+      ThumbCache.generateVideoThumb(f.path).then(next, next);
+    }
+    for (var i = 0; i < this.maxConcurrency; i++) next();
+  }
 };
 
 const Toast = {
@@ -296,9 +376,26 @@ const Dialogs = {
 };
 
 function escapeHtml(str) {
-  const div = document.createElement('div');
+  var div = document.createElement('div');
   div.textContent = str;
   return div.innerHTML;
+}
+
+function estimateFps(video, callback) {
+  if (!video || !('requestVideoFrameCallback' in video)) { callback(null); return; }
+  var times = [];
+  function onFrame(now, md) {
+    times.push(md.mediaTime);
+    if (times.length >= 10) {
+      var sum = 0;
+      for (var i = 1; i < times.length; i++) sum += times[i] - times[i-1];
+      var avg = sum / (times.length - 1);
+      callback(avg > 0 ? Math.round(1 / avg) : null);
+      return;
+    }
+    video.requestVideoFrameCallback(onFrame);
+  }
+  video.requestVideoFrameCallback(onFrame);
 }
 
 let currentPreviewIndex = -1;
@@ -377,6 +474,22 @@ function refreshPreviewContent() {
   var video = contentArea.querySelector('video');
   setupVideoElement(video);
 
+  header.innerHTML = escapeHtml(file.name) + ' ' + renderScore(file.rating) + '<span class="score-adjust"><button class="btn btn-icon score-btn" data-score="-10">-10</button><button class="btn btn-icon score-btn" data-score="-1">-1</button><button class="btn btn-icon score-btn" data-score="+1">+1</button><button class="btn btn-icon score-btn" data-score="+10">+10</button></span><span class="preview-stats" id="preview-stats"></span>';
+
+  var statsEl = document.getElementById('preview-stats');
+  function fillVideoStats() {
+    if (!video || !video.videoWidth || !statsEl) return;
+    var sep = ' \u00B7 ';
+    var txt = video.videoWidth + 'x' + video.videoHeight;
+    if (video.duration > 0) txt += sep + Math.round(file.size * 8 / video.duration / 1000) + 'kbps';
+    statsEl.textContent = txt;
+    estimateFps(video, function(fps) {
+      if (fps && statsEl) statsEl.textContent = txt + sep + fps + 'fps';
+    });
+  }
+  if (video && video.readyState >= 1) { fillVideoStats(); }
+  else if (video) { video.addEventListener('loadedmetadata', fillVideoStats, { once: true }); }
+
   var prevBtn = previewOverlay.querySelector('#preview-prev');
   var nextBtn = previewOverlay.querySelector('#preview-next');
   if (prevBtn) prevBtn.style.display = currentPreviewIndex > 0 ? '' : 'none';
@@ -391,6 +504,200 @@ function closePreview() {
     previewOverlay.remove();
     previewOverlay = null;
   }
+}
+
+
+var MASS_PAGE_SIZE = 9;
+
+function openMassPreview() {
+  closePreview();
+  var mediaFiles = State.files.filter(function(f) {
+    if (f.isDir) return false;
+    var m = f.mimeType || '';
+    return m.startsWith('image/') || m.startsWith('video/');
+  });
+  if (mediaFiles.length === 0) { Toast.info('No media files in this folder'); return; }
+
+  var checked = {};
+  var checkedCount = 0;
+  var lastClickedIdx = -1;
+  var currentPage = 0;
+  var totalPages = Math.ceil(mediaFiles.length / MASS_PAGE_SIZE);
+  var gridCols = 3;
+
+  var overlay = document.createElement('div');
+  overlay.className = 'mass-preview-overlay';
+  var grid = document.createElement('div');
+  grid.className = 'mass-preview-grid';
+
+  function pageStart() { return currentPage * MASS_PAGE_SIZE; }
+  function pageEnd() { return Math.min(pageStart() + MASS_PAGE_SIZE, mediaFiles.length); }
+  function pageFiles() { return mediaFiles.slice(pageStart(), pageEnd()); }
+
+  function layoutGrid(files) {
+    if (files.length === 0) return;
+    var headerH = overlay.querySelector('.mass-preview-header') ? overlay.querySelector('.mass-preview-header').offsetHeight : 44;
+    var barH = overlay.querySelector('.mass-preview-bar') ? overlay.querySelector('.mass-preview-bar').offsetHeight : 44;
+    var gap = 4;
+    var pad = 6;
+    var availW = window.innerWidth - pad * 2;
+    var availH = window.innerHeight - headerH - barH - pad * 2;
+    var numRows = Math.ceil(files.length / gridCols);
+    var rowGapTotal = (numRows - 1) * gap;
+    var colGapTotal = (gridCols - 1) * gap;
+    var cellH = Math.floor((availH - rowGapTotal) / numRows);
+    var cellW = Math.floor((availW - colGapTotal) / gridCols);
+    grid.style.gridTemplateColumns = 'repeat(' + gridCols + ', ' + cellW + 'px)';
+    grid.style.gridAutoRows = cellH + 'px';
+  }
+
+  function render() {
+    var files = pageFiles();
+    var offset = pageStart();
+    grid.innerHTML = '';
+
+    for (var i = 0; i < files.length; i++) {
+      var fi = files[i];
+      var globalIdx = offset + i;
+      var isVideo = fi.mimeType && fi.mimeType.startsWith('video/');
+      var isChecked = checked[globalIdx] ? ' checked' : '';
+      var thumbSrc = API.thumbnail(fi.path, 320);
+
+      var item = document.createElement('div');
+      item.className = 'mass-preview-item' + isChecked;
+      item.dataset.idx = globalIdx;
+      item.innerHTML =
+        '<div class="check-wrap"><input type="checkbox"' + (isChecked ? ' checked' : '') + '></div>' +
+        (isVideo
+          ? '<video class="preview-media" src="' + API.streamUrl(fi.path) + '" muted loop preload="metadata" playsinline></video>'
+          : '<img class="preview-media" src="' + thumbSrc + '" alt="' + escapeHtml(fi.name) + '" loading="lazy">'
+        ) +
+        '<div class="file-label">' + escapeHtml(fi.name) + '</div>';
+      grid.appendChild(item);
+    }
+
+    var showPrev = currentPage > 0;
+    var showNext = currentPage < totalPages - 1;
+
+    overlay.innerHTML =
+      '<div class="mass-preview-header">' +
+        '<button class="btn" id="mass-preview-close">&times;</button>' +
+        '<h2>Media Preview</h2>' +
+        '<span class="count">' + mediaFiles.length + ' file' + (mediaFiles.length !== 1 ? 's' : '') + '</span>' +
+        '<div class="spacer"></div>' +
+        '<button class="btn" id="mass-prev-page"' + (showPrev ? '' : ' disabled') + '>Prev</button>' +
+        '<span class="mass-page-label" style="font-size:12px;color:var(--text3)">' + (currentPage + 1) + '/' + totalPages + '</span>' +
+        '<button class="btn" id="mass-next-page"' + (showNext ? '' : ' disabled') + '>Next</button>' +
+        '<button class="btn" id="mass-select-all">Select All</button>' +
+        '<button class="btn" id="mass-deselect-all">Clear</button>' +
+      '</div>';
+    overlay.appendChild(grid);
+    var bar = document.createElement('div');
+    bar.className = 'mass-preview-bar';
+    bar.innerHTML =
+      '<span class="selected-count" id="mass-selected-count">' + checkedCount + ' selected</span>' +
+      '<div class="spacer"></div>' +
+      '<button class="btn btn-danger" id="mass-delete-btn"' + (checkedCount === 0 ? ' disabled' : '') + '>' +
+        'Delete Selected (' + checkedCount + ')' +
+      '</button>';
+    overlay.appendChild(bar);
+    document.body.appendChild(overlay);
+
+    layoutGrid(files);
+
+    overlay.querySelector('#mass-preview-close').onclick = function() { overlay.remove(); };
+    overlay.onclick = function(e) { if (e.target === overlay) overlay.remove(); };
+    overlay.querySelector('#mass-prev-page').onclick = function() {
+      if (currentPage > 0) { currentPage--; overlay.remove(); render(); }
+    };
+    overlay.querySelector('#mass-next-page').onclick = function() {
+      if (currentPage < totalPages - 1) { currentPage++; overlay.remove(); render(); }
+    };
+    overlay.querySelector('#mass-select-all').onclick = function() {
+      for (var i = 0; i < mediaFiles.length; i++) { checked[i] = true; }
+      checkedCount = mediaFiles.length;
+      overlay.remove(); render();
+    };
+    overlay.querySelector('#mass-deselect-all').onclick = function() {
+      checked = {}; checkedCount = 0;
+      overlay.remove(); render();
+    };
+
+    var deleteBtn = overlay.querySelector('#mass-delete-btn');
+    deleteBtn.onclick = async function() {
+      var indices = [];
+      for (var k in checked) { if (checked[k]) indices.push(parseInt(k)); }
+      indices.sort(function(a, b) { return b - a; });
+      var paths = indices.map(function(i) { return mediaFiles[i].path; });
+      if (!confirm('Delete ' + paths.length + ' file' + (paths.length !== 1 ? 's' : '') + '?')) return;
+      deleteBtn.disabled = true; deleteBtn.textContent = 'Deleting...';
+      var res = await API.delete(paths, false);
+      if (res.success) {
+        for (var ii = 0; ii < indices.length; ii++) mediaFiles.splice(indices[ii], 1);
+        checked = {}; checkedCount = 0;
+        totalPages = Math.ceil(mediaFiles.length / MASS_PAGE_SIZE);
+        if (currentPage >= totalPages) currentPage = Math.max(0, totalPages - 1);
+        Toast.success('Deleted ' + paths.length + ' file' + (paths.length !== 1 ? 's' : ''));
+        if (mediaFiles.length === 0) { overlay.remove(); refresh(); return; }
+        overlay.remove(); render(); refresh();
+      } else {
+        deleteBtn.disabled = false;
+        deleteBtn.textContent = 'Delete Selected (' + checkedCount + ')';
+        Toast.error(res.error || 'Delete failed');
+      }
+    };
+
+    var countEl = overlay.querySelector('#mass-selected-count');
+    grid.querySelectorAll('.mass-preview-item').forEach(function(el) {
+      var idx = parseInt(el.dataset.idx);
+      var cb = el.querySelector('input[type=checkbox]');
+      var media = el.querySelector('.preview-media');
+
+      if (media && media.tagName === 'VIDEO') {
+        media.play()['catch'](function() {});
+        el.addEventListener('mouseenter', function() { media.muted = false; });
+        el.addEventListener('mouseleave', function() { media.muted = true; });
+      }
+
+      el.addEventListener('click', function(e) {
+        if (e.target.tagName === 'INPUT') return;
+        if (e.shiftKey && lastClickedIdx >= 0) {
+          var start = Math.min(lastClickedIdx, idx);
+          var end = Math.max(lastClickedIdx, idx);
+          var isAnchorChecked = !!checked[lastClickedIdx];
+          for (var j = start; j <= end; j++) {
+            if (isAnchorChecked) { checked[j] = true; } else { delete checked[j]; }
+          }
+        } else {
+          if (checked[idx]) { delete checked[idx]; } else { checked[idx] = true; }
+        }
+        lastClickedIdx = idx;
+        checkedCount = 0;
+        grid.querySelectorAll('.mass-preview-item').forEach(function(item) {
+          var i = parseInt(item.dataset.idx);
+          var c = item.querySelector('input[type=checkbox]');
+          var isCh = !!checked[i];
+          if (isCh) checkedCount++;
+          item.classList.toggle('checked', isCh); c.checked = isCh;
+        });
+        countEl.textContent = checkedCount + ' selected';
+        deleteBtn.disabled = checkedCount === 0;
+        deleteBtn.textContent = 'Delete Selected (' + checkedCount + ')';
+      });
+
+      cb.addEventListener('change', function() {
+        if (cb.checked) { checked[idx] = true; } else { delete checked[idx]; }
+        checkedCount = 0;
+        for (var k in checked) { if (checked[k]) checkedCount++; }
+        el.classList.toggle('checked', cb.checked);
+        countEl.textContent = checkedCount + ' selected';
+        deleteBtn.disabled = checkedCount === 0;
+        deleteBtn.textContent = 'Delete Selected (' + checkedCount + ')';
+      });
+    });
+  }
+
+  render();
 }
 
 function openPreview(files, index) {
@@ -429,9 +736,9 @@ function openPreview(files, index) {
       '<div class="preview-content">' + contentHtml + '</div>' +
       (files.length > 1 ? '<button class="modal-nav next" id="preview-next">&#8250;</button>' : '') +
       '<div class="modal-info">' +
-        '<div>' +
-          '<div class="filename">' + escapeHtml(file.name) + '</div>' +
-          '<div class="details">' + formatSize(file.size) + ' \u00B7 ' + (file.mimeType || 'Unknown') + '</div>' +
+        '<div class="info-left">' +
+          '<div class="filename" id="preview-filename">' + escapeHtml(file.name) + renderScore(file.rating) + '<span class="preview-stats" id="preview-stats-init"></span></div>' +
+          '<div class="details" id="preview-details">' + formatSize(file.size) + ' \u00B7 ' + (file.mimeType || 'Unknown') + '</div>' +
         '</div>' +
         '<div class="actions">' +
           '<button class="btn" id="preview-download">Download</button>' +
@@ -446,6 +753,21 @@ function openPreview(files, index) {
 
   var video = overlay.querySelector('video');
   setupVideoElement(video);
+  if (video) {
+    var statsEl = document.getElementById('preview-stats-init');
+    function fillInitStats() {
+      if (!video || !video.videoWidth || !statsEl) return;
+      var sep = ' \u00B7 ';
+      var txt = video.videoWidth + 'x' + video.videoHeight;
+      if (video.duration > 0) txt += sep + Math.round(file.size * 8 / video.duration / 1000) + 'kbps';
+      statsEl.textContent = txt;
+      estimateFps(video, function(fps) {
+        if (fps && statsEl) statsEl.textContent = txt + sep + fps + 'fps';
+      });
+    }
+    if (video.readyState >= 2) { fillInitStats(); }
+    else { video.addEventListener('loadeddata', fillInitStats, { once: true }); }
+  }
 
   function navTo(newIndex) {
     currentPreviewIndex = newIndex;
@@ -496,6 +818,18 @@ function openPreview(files, index) {
     refreshPreviewContent();
   };
 
+  overlay.addEventListener('click', function(e) {
+    var btn = e.target.closest('.score-btn');
+    if (!btn) return;
+    var f = getCurrentPreviewFile();
+    if (!f) return;
+    var delta = parseInt(btn.dataset.score);
+    var newRating = Math.max(0, Math.min(100, (f.rating || 0) + delta));
+    f.rating = newRating;
+    API.request('POST', '/api/ratings', { path: f.path, rating: newRating });
+    refreshPreviewContent();
+  });
+
   var prevBtn = overlay.querySelector('#preview-prev');
   var nextBtn = overlay.querySelector('#preview-next');
   if (prevBtn) prevBtn.onclick = function() { if (currentPreviewIndex > 0) navTo(currentPreviewIndex - 1); };
@@ -518,7 +852,368 @@ function openPreview(files, index) {
     }
   };
   document.addEventListener('keydown', previewKeyHandler);
-}/* ==================== RENDERING ==================== */
+}
+
+function openSideBySide() {
+  var mediaFiles = State.files.filter(function(f) {
+    var m = f.mimeType || '';
+    return m.startsWith('video/') || m.startsWith('image/');
+  });
+  if (mediaFiles.length < 2) { Toast.info('Need at least 2 media files'); return; }
+
+  var overlay = document.createElement('div');
+  overlay.className = 'compare-overlay';
+
+  var sceneGroups = [];
+  var currentSceneIdx = 0;
+  var currentCompIdx = 0;
+  var sceneRatings = {};
+  var sceneCompleted = {};
+
+  function getBlockHash(file) {
+    return new Promise(function(resolve) {
+      var isVideo = file.mimeType && file.mimeType.startsWith('video/');
+      var timeout = setTimeout(function() { resolve(null); }, 6000);
+
+      function processImage(source, w, h) {
+        var nw = w || 1, nh = h || 1;
+        var ar = nw / nh;
+        var LONG = 120;
+        var W = ar >= 1 ? LONG : Math.round(LONG * ar);
+        var H = ar >= 1 ? Math.round(LONG / ar) : LONG;
+        W = Math.max(W, 40); H = Math.max(H, 40);
+        var c = document.createElement('canvas');
+        c.width = W; c.height = H;
+        c.getContext('2d').drawImage(source, 0, 0, W, H);
+        var data = c.getContext('2d').getImageData(0, 0, W, H).data;
+        var bs = 8;
+        var cols = Math.max(5, Math.floor(W / bs));
+        var rows = Math.max(5, Math.floor(H / bs));
+        var bw = Math.floor(W / cols), bh = Math.floor(H / rows);
+        var blocks = [ar];
+        for (var by = 0; by < rows; by++) {
+          for (var bx = 0; bx < cols; bx++) {
+            var sum = 0, count = 0;
+            for (var py = 0; py < bh; py++) {
+              for (var px = 0; px < bw; px++) {
+                var idx = ((by * bh + py) * W + (bx * bw + px)) * 4;
+                sum += data[idx] * 0.299 + data[idx+1] * 0.587 + data[idx+2] * 0.114;
+                count++;
+              }
+            }
+            blocks.push(sum / count);
+          }
+        }
+        clearTimeout(timeout);
+        resolve(blocks);
+      }
+
+      if (isVideo) {
+        var video = document.createElement('video');
+        video.muted = true; video.playsInline = true; video.preload = 'auto';
+        video.src = API.streamUrl(file.path);
+        video.play()['catch'](function() {});
+        function capture() {
+          if (!video.videoWidth || !video.videoHeight) { video.addEventListener('canplay', capture, { once: true }); return; }
+          processImage(video, video.videoWidth, video.videoHeight);
+          video.pause(); video.remove();
+        }
+        video.addEventListener('canplay', capture, { once: true });
+        video.onerror = function() { clearTimeout(timeout); resolve(null); };
+      } else {
+        var img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = function() { processImage(img, img.naturalWidth, img.naturalHeight); };
+        img.onerror = function() { clearTimeout(timeout); resolve(null); };
+        img.src = API.thumbnail(file.path, 256);
+      }
+    });
+  }
+
+  function compareBlocks(a, b) {
+    if (!a || !b) return 0;
+    if (a.length < 2 || b.length < 2) return 0;
+    if (Math.abs(a[0] - b[0]) > 0.02) return 0;
+    if (a.length !== b.length) return 0;
+    var matched = 0;
+    for (var i = 1; i < a.length; i++) {
+      if (Math.abs(a[i] - b[i]) < 20) matched++;
+    }
+    return matched / (a.length - 1);
+  }
+
+  async function groupByScene(fileList) {
+    var data = await parallelMap(fileList, function(f) { return getBlockHash(f); }, 4);
+    var groups = [], assigned = {};
+    for (var i = 0; i < fileList.length; i++) {
+      if (assigned[i]) continue;
+      var group = [fileList[i]]; assigned[i] = true;
+      for (var j = i + 1; j < fileList.length; j++) {
+        if (assigned[j]) continue;
+        if (!data[i] || !data[j]) continue;
+        var sim = compareBlocks(data[i], data[j]);
+        if (sim > 0.95) { group.push(fileList[j]); assigned[j] = true; }
+      }
+      groups.push(group);
+    }
+    return groups;
+  }
+
+  async function parallelMap(items, fn, concurrency) {
+    var results = new Array(items.length);
+    var idx = 0;
+    function next() {
+      if (idx >= items.length) return;
+      var i = idx++;
+      return fn(items[i]).then(function(r) { results[i] = r; return next(); });
+    }
+    var workers = [];
+    for (var w = 0; w < concurrency; w++) workers.push(next());
+    await Promise.all(workers);
+    return results;
+  }
+
+  function assignRatings(groupIdx) {
+    var group = sceneGroups[groupIdx];
+    if (!group || group.length === 0) return {};
+    var wins = sceneRatings[groupIdx] || {};
+    var maxWins = group.length - 1;
+    var ratings = {};
+    for (var i = 0; i < group.length; i++) {
+      var f = group[i];
+      var w = wins[f.path] || 0;
+      ratings[f.path] = maxWins > 0 ? Math.max(1, Math.round(w / maxWins * 100)) : 50;
+    }
+    return ratings;
+  }
+
+  function showSceneList() {
+    overlay.innerHTML =
+      '<div class="compare-header">' +
+        '<button class="btn" id="compare-close">&times;</button>' +
+        '<h2>Side-by-Side Compare</h2>' +
+        '<span class="progress">' + mediaFiles.length + ' files in ' + sceneGroups.length + ' groups</span>' +
+        '<div class="spacer"></div>' +
+        '<button class="btn" id="compare-skip-all">Skip Scene</button>' +
+      '</div>' +
+      '<div class="compare-scene-list">' +
+        '<h3>Select a scene to compare</h3>' +
+        sceneGroups.map(function(g, gi) {
+          var thumbs = g.slice(0, 5).map(function(f) {
+            return '<img src="' + API.thumbnail(f.path, 64) + '">';
+          }).join('');
+          var done = sceneCompleted[gi];
+          return '<button class="compare-scene-btn" data-gi="' + gi + '">' +
+            '<div class="scene-thumbs">' + thumbs + (g.length > 5 ? '<span style="font-size:18px;line-height:24px">+</span>' : '') + '</div>' +
+            '<span style="flex:1;text-align:left">Group ' + (gi + 1) + ' (' + g.length + ' files)' + (done ? ' \u2713' : '') + '</span>' +
+            '<span style="font-size:12px;color:var(--text3)">' + (done ? 'Done' : 'Compare') + '</span>' +
+          '</button>';
+        }).join('') +
+        (sceneGroups.length === 0 ? '<p style="color:var(--text3)">No video groups found</p>' : '') +
+        '<div style="margin-top:16px">' +
+          '<button class="btn" id="compare-finish-all" ' + (Object.keys(sceneRatings).length === 0 ? 'disabled' : '') + '>Save Ratings & Close</button>' +
+        '</div>' +
+      '</div>';
+
+    document.body.appendChild(overlay);
+    overlay.querySelector('#compare-close').onclick = function() { overlay.remove(); };
+    overlay.querySelector('#compare-skip-all').onclick = function() {
+      currentSceneIdx++;
+      if (currentSceneIdx >= sceneGroups.length) { overlay.remove(); return; }
+      showSceneList();
+    };
+    overlay.querySelector('#compare-finish-all').onclick = async function() {
+      overlay.querySelector('#compare-finish-all').disabled = true;
+      overlay.querySelector('#compare-finish-all').textContent = 'Saving...';
+      await saveAllRatings();
+      overlay.remove();
+      refresh();
+      Toast.success('Ratings saved');
+    };
+    overlay.querySelectorAll('.compare-scene-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        currentSceneIdx = parseInt(btn.dataset.gi);
+        currentCompIdx = 0;
+        startComparisons();
+      });
+    });
+  }
+
+  async function saveAllRatings() {
+    var all = {};
+    for (var gi in sceneRatings) {
+      var ratings = assignRatings(parseInt(gi));
+      for (var path in ratings) all[path] = ratings[path];
+    }
+    var errors = [];
+    for (var path in all) {
+      try {
+        var res = await API.request('POST', '/api/ratings', { path: path, rating: all[path] });
+        if (!res.success) errors.push(path);
+      } catch (e) { errors.push(path); }
+    }
+    if (errors.length > 0) Toast.error('Failed to save ' + errors.length + ' ratings');
+  }
+
+  var compareKeyHandler = null;
+
+  function removeCompareKeys() {
+    if (compareKeyHandler) {
+      document.removeEventListener('keydown', compareKeyHandler);
+      compareKeyHandler = null;
+    }
+  }
+
+  function startComparisons() {
+    var group = sceneGroups[currentSceneIdx];
+    if (!group || group.length < 2) { Toast.info('Need at least 2 files'); return; }
+
+    // Build all unique pairs: (0,1), (0,2), ..., (1,2), (1,3), ...
+    var pairs = [];
+    for (var ai = 0; ai < group.length; ai++) {
+      for (var aj = ai + 1; aj < group.length; aj++) {
+        pairs.push([ai, aj]);
+      }
+    }
+    currentCompIdx = 0;
+    var wins = {};
+    group.forEach(function(f) { wins[f.path] = 0; });
+    sceneRatings[currentSceneIdx] = wins;
+
+    function renderCompare() {
+      if (currentCompIdx >= pairs.length) {
+        sceneCompleted[currentSceneIdx] = true;
+        removeCompareKeys();
+        showSceneList();
+        return;
+      }
+      var pair = pairs[currentCompIdx];
+      var leftFile = group[pair[0]];
+      var rightFile = group[pair[1]];
+
+      function mediaTag(id, file) {
+        var isV = file.mimeType && file.mimeType.startsWith('video/');
+        var src = isV ? API.streamUrl(file.path) : API.thumbnail(file.path, 512);
+        return isV
+          ? '<video id="' + id + '" src="' + src + '" controls autoplay loop preload="metadata" playsinline></video>'
+          : '<img id="' + id + '" src="' + src + '" draggable="false">';
+      }
+
+      function setupCompareStats(mediaId, nameId, file) {
+        var el = overlay.querySelector('#' + mediaId);
+        var nameEl = overlay.querySelector('#' + nameId);
+        if (!el || !nameEl) return;
+        var isVideo = file.mimeType && file.mimeType.startsWith('video/');
+        var sep = ' \u00B7 ';
+        var info = formatSize(file.size);
+        if (isVideo && el.videoWidth) {
+          info += sep + el.videoWidth + 'x' + el.videoHeight;
+          if (el.duration > 0) info += sep + Math.round(file.size * 8 / el.duration / 1000) + 'kbps';
+        }
+        nameEl.innerHTML = escapeHtml(file.name) + '<span class="compare-stats">' + info + '</span>';
+        if (isVideo) {
+          estimateFps(el, function(fps) {
+            if (fps) nameEl.innerHTML = escapeHtml(file.name) + '<span class="compare-stats">' + info + sep + fps + 'fps</span>';
+          });
+        }
+      }
+
+      removeCompareKeys();
+      var lIsV = leftFile.mimeType && leftFile.mimeType.startsWith('video/');
+      var rIsV = rightFile.mimeType && rightFile.mimeType.startsWith('video/');
+      overlay.innerHTML =
+        '<div class="compare-header">' +
+          '<button class="btn" id="compare-close">&times;</button>' +
+          '<h2>Group ' + (currentSceneIdx + 1) + '</h2>' +
+          '<span class="progress">Match ' + (currentCompIdx + 1) + ' of ' + pairs.length + '</span>' +
+          '<div class="spacer"></div>' +
+          '<button class="btn" id="compare-skip">Skip</button>' +
+        '</div>' +
+        '<div class="compare-body">' +
+          '<div class="compare-side">' +
+            mediaTag('compare-media-l', leftFile) +
+            '<div class="compare-label">Left</div>' +
+            '<div class="compare-name" id="compare-name-l">' + escapeHtml(leftFile.name) + '</div>' +
+          '</div>' +
+          '<div class="compare-vs">VS</div>' +
+          '<div class="compare-side">' +
+            mediaTag('compare-media-r', rightFile) +
+            '<div class="compare-label">Right</div>' +
+            '<div class="compare-name" id="compare-name-r">' + escapeHtml(rightFile.name) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="compare-footer">' +
+          '<button class="btn btn-primary" id="compare-pick-left">&larr; Left is Better</button>' +
+          '<button class="btn" id="compare-pick-right">Right is Better &rarr;</button>' +
+        '</div>';
+
+      document.body.appendChild(overlay);
+      setupCompareStats('compare-media-l', 'compare-name-l', leftFile);
+      setupCompareStats('compare-media-r', 'compare-name-r', rightFile);
+
+      // Sync videos if both are video
+      var vL = overlay.querySelector('#compare-media-l');
+      var vR = overlay.querySelector('#compare-media-r');
+      if (lIsV && rIsV && vL && vR) {
+        var syncing = false;
+        function syncFrom(src, dst) {
+          if (syncing || !src || !dst) return;
+          syncing = true;
+          if (Math.abs(src.currentTime - dst.currentTime) > 0.3) dst.currentTime = src.currentTime;
+          if (src.paused !== dst.paused) { if (src.paused) dst.pause(); else dst.play()['catch'](function() {}); }
+          syncing = false;
+        }
+        vL.addEventListener('seeked', function() { syncFrom(vL, vR); });
+        vR.addEventListener('seeked', function() { syncFrom(vR, vL); });
+        vL.addEventListener('play', function() { if (!vR.paused) return; syncing = true; vR.play()['catch'](function() {}); syncing = false; });
+        vR.addEventListener('play', function() { if (!vL.paused) return; syncing = true; vL.play()['catch'](function() {}); syncing = false; });
+        vL.addEventListener('pause', function() { if (vR.paused) return; syncing = true; vR.pause(); syncing = false; });
+        vR.addEventListener('pause', function() { if (vL.paused) return; syncing = true; vL.pause(); syncing = false; });
+      }
+
+      var pickInProgress = false;
+
+      function pickWinner(winnerIsLeft) {
+        if (pickInProgress) return;
+        pickInProgress = true;
+        var winner = winnerIsLeft ? leftFile : rightFile;
+        wins[winner.path] = (wins[winner.path] || 0) + 1;
+        currentCompIdx++;
+        renderCompare();
+      }
+
+      overlay.querySelector('#compare-close').onclick = function() { removeCompareKeys(); overlay.remove(); };
+      overlay.querySelector('#compare-skip').onclick = function() {
+        currentCompIdx++;
+        renderCompare();
+      };
+      overlay.querySelector('#compare-pick-left').onclick = function() { pickWinner(true); };
+      overlay.querySelector('#compare-pick-right').onclick = function() { pickWinner(false); };
+
+      compareKeyHandler = function(e) {
+        if (e.key === 'Escape') { removeCompareKeys(); overlay.remove(); }
+        if (e.key === 'ArrowLeft') pickWinner(true);
+        if (e.key === 'ArrowRight') pickWinner(false);
+        if (e.key === 's' || e.key === 'S') { var sb = overlay.querySelector('#compare-skip'); if (sb) sb.click(); }
+      };
+      document.addEventListener('keydown', compareKeyHandler);
+    }
+
+    renderCompare();
+  }
+
+  // Initialize
+  overlay.innerHTML = '<div class="compare-header"><h2>Side-by-Side Compare</h2><span class="progress">Grouping videos by scene...</span></div><div class="compare-body" style="justify-content:center;color:var(--text3);font-size:16px">Analyzing first frames...</div>';
+  document.body.appendChild(overlay);
+
+  groupByScene(mediaFiles).then(function(groups) {
+    sceneGroups = groups;
+    overlay.remove();
+    showSceneList();
+  });
+}
+
+/* ==================== RENDERING ==================== */
 
 function renderLogin() {
   const app = document.getElementById('app');
@@ -589,9 +1284,13 @@ function renderFileList() {
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       const sel = State.selected.has(f.name) ? ' selected' : '';
-      const thumbSrc = f.isDir ? '' : API.thumbnail(f.path);
       const isVideo = f.mimeType?.startsWith('video/');
       const isImage = f.mimeType?.startsWith('image/');
+
+      let thumbSrc;
+      if (f.isDir) { thumbSrc = ''; }
+      else if (isVideo) { thumbSrc = ThumbCache.get(f.path) || API.thumbnail(f.path); }
+      else { thumbSrc = API.thumbnail(f.path); }
 
       let thumbHtml;
       if (f.isDir) {
@@ -638,6 +1337,7 @@ function renderFileList() {
       { key: 'size', label: 'Size', cls: 'col-size' },
       { key: 'date', label: 'Date', cls: 'col-date' },
       { key: 'type', label: 'Type', cls: 'col-type' },
+      { key: 'rating', label: 'Rating', cls: 'col-rating' },
     ];
     for (const col of sortCols) {
       const active = State.sort === col.key ? ` active` : '';
@@ -885,6 +1585,7 @@ function renderToolbar() {
     { key: 'size', label: 'Size' },
     { key: 'date', label: 'Date' },
     { key: 'type', label: 'Type' },
+    { key: 'rating', label: 'Score' },
   ];
 
   let sortHtml = '<div class="sort-controls">';
@@ -915,6 +1616,7 @@ function renderToolbar() {
       <button class="btn btn-icon${viewList}" id="view-list" title="List view">&#x2630;</button>
     </div>
     <button class="btn" id="mass-preview-btn" title="Mass preview media"><span>&#x25A3;</span><span class="label"> Mass Preview</span></button>
+    <button class="btn" id="compare-btn" title="Side-by-side compare"><span>&#x2694;&#xFE0F;</span><span class="label"> Compare</span></button>
     <button class="btn" id="logout-btn" title="Logout"><span>&#x23FB;</span><span class="label"> Logout</span></button>
     <div class="drive-info" id="drive-info"></div>
   `;
@@ -942,6 +1644,7 @@ function renderToolbar() {
   document.getElementById('view-grid').onclick = () => { State.view = 'grid'; State.saveView(); renderFileList(); };
   document.getElementById('view-list').onclick = () => { State.view = 'list'; State.saveView(); renderFileList(); };
   document.getElementById('mass-preview-btn').onclick = () => openMassPreview();
+  document.getElementById('compare-btn').onclick = () => openSideBySide();
 
   const searchBar = document.getElementById('search-bar');
   let searchTimeout = null;
@@ -971,19 +1674,14 @@ function renderToolbar() {
   };
 }
 
-function renderDriveInfo(path) {
+function renderDriveInfoFrom(di) {
   const el = document.getElementById('drive-info');
-  API.list(path, State.sort, State.order).then(res => {
-    if (!res.success || !res.data.driveInfo) { el.innerHTML = ''; return; }
-    const di = res.data.driveInfo;
-    const used = di.total - di.free;
-    const pct = di.total > 0 ? (used / di.total * 100) : 0;
-    const color = pct > 90 ? '#e74c3c' : pct > 70 ? '#f39c12' : '#6c5ce7';
-    el.innerHTML = `
-      <span>${formatSize(di.free)} free</span>
-      <div class="drive-bar"><div class="drive-bar-fill" style="width:${pct.toFixed(0)}%;background:${color}"></div></div>
-    `;
-  });
+  if (!di) { el.innerHTML = ''; return; }
+  const used = di.total - di.free;
+  const pct = di.total > 0 ? (used / di.total * 100) : 0;
+  const color = pct > 90 ? '#e74c3c' : pct > 70 ? '#f39c12' : '#6c5ce7';
+  el.innerHTML = '<span>' + formatSize(di.free) + ' free</span>' +
+    '<div class="drive-bar"><div class="drive-bar-fill" style="width:' + pct.toFixed(0) + '%;background:' + color + '"></div></div>';
 }
 
 let currentSearchPromise = null;
@@ -1010,7 +1708,10 @@ function navigateTo(path) {
   refresh();
 }
 
+var lastThumbPath = '';
+
 async function refresh() {
+  if (State.path !== lastThumbPath) { ThumbCache.clear(); lastThumbPath = State.path; }
   renderBreadcrumb(State.path);
   renderToolbar();
 
@@ -1030,7 +1731,8 @@ async function refresh() {
     }
   }
   if (res.success) {
-    renderDriveInfo(State.path);
+    if (res.data.driveInfo) renderDriveInfoFrom(res.data.driveInfo);
+    ThumbCache.generateForFiles(State.currentFiles());
   } else {
     State.files = [];
     container.innerHTML = `<div class="empty-state">

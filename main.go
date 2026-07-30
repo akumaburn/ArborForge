@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -34,12 +35,23 @@ func main() {
 
 	thumbCache := api.NewThumbnailCache(cfg)
 	api.SetAllowRoot(cfg.AllowRoot)
+	api.InitRatings(cfg.DataDir)
+
+	stopCleanup := make(chan struct{})
 	go func() {
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
 		for {
-			time.Sleep(1 * time.Hour)
-			thumbCache.Cleanup(86400 * 7)
+			select {
+			case <-ticker.C:
+				thumbCache.Cleanup(86400 * 7)
+			case <-stopCleanup:
+				return
+			}
 		}
 	}()
+
+	authMgr.StartCleanupLoop(stopCleanup)
 
 	mux := http.NewServeMux()
 
@@ -70,6 +82,9 @@ func main() {
 	// Thumbnails
 	mux.HandleFunc("/api/thumb", protected(thumbCache.Generate(authMgr)))
 
+	// Ratings
+	mux.HandleFunc("/api/ratings", protected(api.RatingsEndpoint(authMgr)))
+
 	// Mounts
 	mux.HandleFunc("/api/mounts", protected(api.MountsEndpoint(authMgr)))
 
@@ -99,7 +114,10 @@ func main() {
 
 	<-sigCh
 	log.Println("Shutting down...")
-	server.Close()
+	close(stopCleanup)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	server.Shutdown(ctx)
 }
 
 func loginHandler(auth *auth.Manager, sessionTTL int) http.HandlerFunc {

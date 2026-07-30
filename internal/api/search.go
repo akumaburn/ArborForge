@@ -73,8 +73,16 @@ func SearchFiles(auth *auth.Manager) http.HandlerFunc {
 	return fn
 }
 
-func searchDir(dir, query string, results *[]FileInfo, max int) {
+func searchDir(dir, query string, results *[]FileInfo, max int, depth ...int) {
 	if len(*results) >= max {
+		return
+	}
+
+	d := 0
+	if len(depth) > 0 {
+		d = depth[0]
+	}
+	if d > 64 {
 		return
 	}
 
@@ -101,7 +109,7 @@ func searchDir(dir, query string, results *[]FileInfo, max int) {
 		}
 
 		if entry.IsDir() {
-			searchDir(filepath.Join(dir, name), query, results, max)
+			searchDir(filepath.Join(dir, name), query, results, max, d+1)
 		}
 	}
 }

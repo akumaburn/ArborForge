@@ -46,9 +46,22 @@ func (m *Manager) CreateSession() string {
 		ExpiresAt: time.Now().Add(m.sessionTTL),
 	}
 
-	go m.cleanup()
-
 	return token
+}
+
+func (m *Manager) StartCleanupLoop(stop <-chan struct{}) {
+	go func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				m.cleanup()
+			case <-stop:
+				return
+			}
+		}
+	}()
 }
 
 func (m *Manager) ValidateSession(token string) bool {

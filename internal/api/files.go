@@ -30,6 +30,7 @@ type FileInfo struct {
 	IsSymlink    bool   `json:"isSymlink"`
 	SymlinkTarget string `json:"symlinkTarget,omitempty"`
 	MimeType     string `json:"mimeType,omitempty"`
+	Rating       int    `json:"rating"`
 }
 
 type ListResponse struct {
@@ -179,7 +180,7 @@ func isBlocked(path string) bool {
 			return true
 		}
 	}
-	if !allowRoot && strings.HasPrefix(clean, "/root") {
+	if !allowRoot && (clean == "/root" || strings.HasPrefix(clean, "/root/")) {
 		return true
 	}
 	return false
@@ -268,6 +269,12 @@ func ListFiles(auth *auth.Manager) http.HandlerFunc {
 				} else {
 					cmp = strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
 				}
+			case "rating":
+				if files[i].Rating != files[j].Rating {
+					cmp = files[i].Rating < files[j].Rating
+				} else {
+					cmp = strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
+				}
 			default:
 				cmp = strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
 			}
@@ -339,6 +346,8 @@ func fileInfoToAPI(path string, info fs.FileInfo) FileInfo {
 	if !fi.IsDir && !fi.IsSymlink {
 		fi.MimeType = mimeTypeOf(info.Name())
 	}
+
+	fi.Rating = GetRating(path)
 
 	return fi
 }
@@ -435,7 +444,21 @@ func RenameFile(auth *auth.Manager) http.HandlerFunc {
 			return
 		}
 
+		if strings.Contains(req.NewName, "/") || req.NewName == "" || req.NewName == "." || req.NewName == ".." {
+			WriteJSON(w, http.StatusBadRequest, APIResponse{
+				Success: false, Error: "invalid name",
+			})
+			return
+		}
+
 		newPath := filepath.Join(filepath.Dir(path), req.NewName)
+		if isBlocked(newPath) {
+			WriteJSON(w, http.StatusForbidden, APIResponse{
+				Success: false, Error: "access to destination is restricted",
+			})
+			return
+		}
+
 		if err := os.Rename(path, newPath); err != nil {
 			WriteJSON(w, http.StatusInternalServerError, APIResponse{
 				Success: false, Error: err.Error(),
@@ -637,7 +660,20 @@ func CreateDir(auth *auth.Manager) http.HandlerFunc {
 			return
 		}
 
+		if strings.Contains(req.Name, "/") || req.Name == "" || req.Name == "." || req.Name == ".." {
+			WriteJSON(w, http.StatusBadRequest, APIResponse{
+				Success: false, Error: "invalid name",
+			})
+			return
+		}
+
 		newDir := filepath.Join(dirPath, req.Name)
+		if isBlocked(newDir) {
+			WriteJSON(w, http.StatusForbidden, APIResponse{
+				Success: false, Error: "access to destination is restricted",
+			})
+			return
+		}
 		if err := os.MkdirAll(newDir, 0755); err != nil {
 			WriteJSON(w, http.StatusInternalServerError, APIResponse{
 				Success: false, Error: err.Error(),
@@ -686,6 +722,13 @@ func UploadFile(auth *auth.Manager) http.HandlerFunc {
 		var results []UploadResult
 		files := r.MultipartForm.File["files"]
 		for _, fh := range files {
+			safeName := filepath.Base(fh.Filename)
+			if safeName == "." || safeName == ".." || safeName == "" {
+				results = append(results, UploadResult{
+					Name: fh.Filename, Error: "invalid filename",
+				})
+				continue
+			}
 			src, err := fh.Open()
 			if err != nil {
 				results = append(results, UploadResult{
@@ -694,7 +737,14 @@ func UploadFile(auth *auth.Manager) http.HandlerFunc {
 				continue
 			}
 
-			destPath := filepath.Join(dirPath, fh.Filename)
+			destPath := filepath.Join(dirPath, safeName)
+			if isBlocked(destPath) {
+				src.Close()
+				results = append(results, UploadResult{
+					Name: fh.Filename, Error: "access to destination is restricted",
+				})
+				continue
+			}
 			dst, err := os.Create(destPath)
 			if err != nil {
 				src.Close()

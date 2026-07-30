@@ -13,6 +13,7 @@ type Config struct {
 	Password    string
 	SessionTTL  int
 	ThumbDir    string
+	DataDir     string
 	LogRequests bool
 	AllowRoot   bool
 }
@@ -22,6 +23,7 @@ func Load() (*Config, error) {
 		Port:        8080,
 		SessionTTL:  604800,
 		ThumbDir:    "/tmp/arborforge-thumbs",
+		DataDir:     "/tmp/arborforge-data",
 		LogRequests: true,
 		AllowRoot:   false,
 	}
@@ -51,6 +53,10 @@ func Load() (*Config, error) {
 		cfg.ThumbDir = v
 	}
 
+	if v := os.Getenv("ARBORFORGE_DATA_DIR"); v != "" {
+		cfg.DataDir = v
+	}
+
 	if v := os.Getenv("ARBORFORGE_LOG"); v == "0" || v == "false" {
 		cfg.LogRequests = false
 	}
@@ -64,6 +70,8 @@ func Load() (*Config, error) {
 
 func RandomToken() string {
 	b := make([]byte, 32)
-	rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		panic("failed to generate random token: " + err.Error())
+	}
 	return hex.EncodeToString(b)
 }

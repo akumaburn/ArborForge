@@ -46,6 +46,9 @@ ARBORFORGE_PASSWORD=changeme
 # Thumbnail cache directory (default: /tmp/arborforge-thumbs)
 # ARBORFORGE_THUMB_DIR=/tmp/arborforge-thumbs
 
+# Data directory for persistent data like ratings (default: /tmp/arborforge-data)
+# ARBORFORGE_DATA_DIR=/tmp/arborforge-data
+
 # Enable request logging (default: true)
 # ARBORFORGE_LOG=true
 

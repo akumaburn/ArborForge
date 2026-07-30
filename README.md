@@ -1,21 +1,28 @@
 # ArborForge
 
 Browser-based file manager for Linux. Self-hosted, lightweight, fast.
+Single binary, zero runtime dependencies.
 
 ## Features
 
 - Browse all mounted drives and filesystems
-- Fast thumbnail grid for images
-- Inline image viewer & video playback
-- Rename, delete, move/copy files and folders
-- Create folders, drag-and-drop upload
-- Search files and folders
-- Sort by name, date, size, and type
-- Multi-file selection with bulk operations
-- Keyboard shortcuts
-- Password-protected web interface
+- **Mass preview** — 3×3 grid of auto-playing videos with bulk delete
+- **Side-by-side compare** — full round-robin comparison tool for images and videos. Groups files by first-frame similarity (block-hash at 120px with 95% threshold), then runs every file against every other file. Tracks wins and converts to a 1–100 score: `score = round(wins / (N−1) × 100)`. Videos are synced (seek, play/pause). Supports images and videos together.
+- **Star rating → Score (1-100)** — rate files with +/- buttons in the preview modal. Scores get a color-coded badge (red→green).
+- **Sort by score** — rated files first, unrated last
+- **Inline image viewer** with prev/next navigation
+- **Inline video playback** with resolution, bitrate, and FPS stats
+- **Video looping** in single preview; **shuffle mode** plays random videos with repeat-spacing
+- Rename, delete (trash-aware), move/copy files and folders
+- Create folders, drag-and-drop upload with progress
+- Recursive search with depth-limit protection
+- Sort by name, date, size, type, and score
+- Multi-file selection with bulk download/move/copy/delete
+- Keyboard shortcuts (with modal-aware guard to prevent conflicts)
+- Password-protected web interface with persistent sessions (7-day TTL)
+- Responsive, touch/VR-friendly UI (adaptive grid, hover-reveal controls)
 - REST API for automation
-- Responsive, touch/VR-friendly UI
+- **Client-side video thumbnails** — real frames captured to canvas, no SVG placeholders
 - No cloud services or external dependencies
 
 ## Quick Start
@@ -44,8 +51,9 @@ sudo ./install.sh
 |---|---|---|
 | `ARBORFORGE_PASSWORD` | required | Web interface password |
 | `ARBORFORGE_PORT` | 8080 | HTTP server port |
-| `ARBORFORGE_SESSION_TTL` | 86400 | Session expiry in seconds |
+| `ARBORFORGE_SESSION_TTL` | 604800 (7d) | Session expiry in seconds |
 | `ARBORFORGE_THUMB_DIR` | /tmp/arborforge-thumbs | Thumbnail cache |
+| `ARBORFORGE_DATA_DIR` | /tmp/arborforge-data | Persistent data (ratings) |
 | `ARBORFORGE_LOG` | true | Request logging |
 | `ARBORFORGE_ALLOW_ROOT` | false | Allow browsing /root |
 
@@ -58,17 +66,19 @@ All endpoints require `X-Session-Token` header or session cookie.
 | POST | `/api/login` | Authenticate |
 | POST | `/api/logout` | Deauthenticate |
 | GET | `/api/check` | Check auth status |
-| GET | `/api/files?path=` | List directory |
+| GET | `/api/files?path=&sort=&order=` | List directory |
 | GET | `/api/files/download?path=` | Download file |
-| GET | `/api/files/stream?path=` | Stream file |
-| POST | `/api/files/upload?path=` | Upload files |
+| GET | `/api/files/stream?path=` | Stream file (range requests) |
+| POST | `/api/files/upload?path=` | Upload files (multipart) |
 | POST | `/api/files/rename` | Rename file/folder |
-| POST | `/api/files/delete` | Delete files |
+| POST | `/api/files/delete` | Delete files (trash-aware) |
 | POST | `/api/files/copy` | Move/copy files |
 | POST | `/api/files/mkdir` | Create folder |
-| GET | `/api/files/info?path=` | File metadata |
-| GET | `/api/search?q=&path=` | Search files |
-| GET | `/api/thumb?path=&size=` | Thumbnail |
+| GET | `/api/files/info?path=` | File metadata + drive info |
+| GET | `/api/search?q=&path=` | Search files (depth-limited) |
+| GET | `/api/thumb?path=&size=` | Thumbnail generation |
+| GET | `/api/ratings?path=` | Get rating for path |
+| POST | `/api/ratings` | Set rating (0–100) |
 | GET | `/api/mounts` | List mount points |
 
 ## Keyboard Shortcuts
@@ -86,12 +96,24 @@ All endpoints require `X-Session-Token` header or session cookie.
 | Ctrl+V | Paste |
 | Home | Go to root |
 | Backspace | Go up |
+| ← / → | In preview: prev/next; In compare: pick winner |
+| S | In compare: skip current match |
+| Esc | Close modal / preview |
 
 ## Building
 
 ```bash
 go build -o arborforge -ldflags="-s -w" .
 ```
+
+## Architecture
+
+- **Backend**: Go single binary with embedded web assets (`//go:embed web/*`)
+- **Session auth**: bcrypt password, in-memory sessions with periodic cleanup
+- **Ratings**: JSON file in `$ARBORFORGE_DATA_DIR/ratings.json`
+- **Thumbnails**: Server-side for images (Catmull-Rom scaling), client-side for videos (canvas capture)
+- **Scene detection**: 160×120 block-hash (16×12 grid of 10×10 grayscale blocks) with aspect-ratio gating
+- **Frontend**: Vanilla JS SPA (no build tools, no npm)
 
 ## License
 
