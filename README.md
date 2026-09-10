@@ -8,6 +8,7 @@ Single binary, zero runtime dependencies.
 - Browse all mounted drives and filesystems
 - **Mass preview** — 3×3 grid of auto-playing videos with bulk delete
 - **Side-by-side compare** — full round-robin comparison tool for images and videos. Groups files by first-frame similarity (block-hash at 120px with 95% threshold), then runs every file against every other file. Tracks wins and converts to a 1–100 score: `score = round(wins / (N−1) × 100)`. Videos are synced (seek, play/pause). Supports images and videos together.
+- **Player compare** — a **Compare** button next to Shuffle in the preview player picks any other image or video (browse to any folder) and puts the two side by side: synced seek/play/pause, per-side resolution/bitrate/FPS, audio solo, scoring and delete, plus swap sides and change the compared file without leaving the view.
 - **Star rating → Score (1-100)** — rate files with +/- buttons in the preview modal. Scores get a color-coded badge (red→green).
 - **Sort by score** — rated files first, unrated last
 - **Inline image viewer** with prev/next navigation
@@ -96,8 +97,12 @@ All endpoints require `X-Session-Token` header or session cookie.
 | Ctrl+V | Paste |
 | Home | Go to root |
 | Backspace | Go up |
-| ← / → | In preview: prev/next; In compare: pick winner |
-| S | In compare: skip current match |
+| ← / → | In preview: prev/next; In round-robin compare: pick winner |
+| C | In preview: compare with another file |
+| S | In round-robin compare: skip match; In player compare: toggle sync |
+| R | In player compare: restart both clips |
+| X | In player compare: swap sides |
+| Space | In player compare: play/pause both |
 | Esc | Close modal / preview |
 
 ## Building
@@ -113,7 +118,7 @@ go build -o arborforge -ldflags="-s -w" .
 - **Ratings**: JSON file in `$ARBORFORGE_DATA_DIR/ratings.json`
 - **Thumbnails**: Server-side for images (Catmull-Rom scaling), client-side for videos (canvas capture)
 - **Scene detection**: 160×120 block-hash (16×12 grid of 10×10 grayscale blocks) with aspect-ratio gating
-- **Frontend**: Vanilla JS SPA (no build tools, no npm)
+- **Frontend**: Vanilla JS SPA, no build tools or npm — `app.js` (shell, browser, player), `file-picker.js` (media chooser), `compare-view.js` (pairwise compare)
 
 ## License
 

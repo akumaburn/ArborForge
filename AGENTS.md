@@ -14,7 +14,7 @@
 - `internal/api/files.go` - All file operations (list, rename, delete, move, copy, mkdir, upload, info, mounts)
 - `internal/api/search.go` - Recursive file search
 - `internal/api/thumb.go` - Thumbnail generation and caching
-- `web/` - Embedded SPA frontend (HTML/CSS/JS)
+- `web/` - Embedded SPA frontend: `js/app.js` (shell, file browser, preview player), `js/file-picker.js` (browse-and-pick media dialog), `js/compare-view.js` (pairwise compare), `css/style.css`
 - `install.sh` - Auto-installation script
 - `arborforge.service` - systemd unit
 

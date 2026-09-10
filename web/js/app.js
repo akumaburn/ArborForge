@@ -90,6 +90,17 @@ function renderScore(rating) {
   return '<span class="score-badge" style="background:' + scoreColor(rating) + '">' + rating + '</span>';
 }
 
+function setFileRating(file, rating) {
+  var clamped = Math.max(0, Math.min(100, rating));
+  file.rating = clamped;
+  return API.request('POST', '/api/ratings', { path: file.path, rating: clamped }).then(function(res) {
+    if (!res || !res.success) Toast.error('Could not save score for ' + file.name);
+    return res;
+  }, function() {
+    Toast.error('Could not save score for ' + file.name);
+  });
+}
+
 function extIcon(name, isDir) {
   if (isDir) return '\uD83D\uDCC1';
   const ext = name.split('.').pop().toLowerCase();
@@ -117,6 +128,10 @@ function fileType(name) {
   };
   return types[ext] || 'File';
 }
+
+function isVideoFile(f) { return !!(f && f.mimeType && f.mimeType.indexOf('video/') === 0); }
+function isImageFile(f) { return !!(f && f.mimeType && f.mimeType.indexOf('image/') === 0); }
+function isMediaFile(f) { return isVideoFile(f) || isImageFile(f); }
 
 const State = {
   path: '/',
@@ -252,7 +267,7 @@ const Dialogs = {
       <div class="dialog-card">
         <h3>Rename</h3>
         <label>New name</label>
-        <input type="text" id="rename-input" value="${escapeHtml(file.name)}">
+        <input type="text" id="rename-input" value="${escapeAttr(file.name)}">
         <div class="dialog-actions">
           <button class="btn" id="rename-cancel">Cancel</button>
           <button class="btn btn-primary" id="rename-confirm">Rename</button>
@@ -345,7 +360,7 @@ const Dialogs = {
       <div class="dialog-card">
         <h3>${State.clipboard?.action === 'move' ? 'Move' : 'Copy'} to...</h3>
         <label>Destination path</label>
-        <input type="text" id="copymove-input" value="${escapeHtml(State.path)}">
+        <input type="text" id="copymove-input" value="${escapeAttr(State.path)}">
         <p style="color:var(--text2);font-size:12px;margin-top:4px">Enter absolute path</p>
         <div class="dialog-actions">
           <button class="btn" id="copymove-cancel">Cancel</button>
@@ -381,6 +396,21 @@ function escapeHtml(str) {
   return div.innerHTML;
 }
 
+/* escapeHtml leaves quotes intact, so attribute values need their own escape. */
+function escapeAttr(str) {
+  return String(str === null || str === undefined ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function parentDirOf(path) {
+  var idx = String(path || '').lastIndexOf('/');
+  return idx > 0 ? path.substring(0, idx) : '/';
+}
+
 function estimateFps(video, callback) {
   if (!video || !('requestVideoFrameCallback' in video)) { callback(null); return; }
   var times = [];
@@ -404,9 +434,140 @@ let previewOverlay = null;
 let previewKeyHandler = null;
 let previewShuffleActive = false;
 let previewShuffleRecent = [];
+let fileSceneGroups = null;
 
 function getCurrentPreviewFile() {
   return previewFiles[currentPreviewIndex] || null;
+}
+
+function previewMediaHtml(file) {
+  if (isImageFile(file)) {
+    return '<img src="' + escapeAttr(API.streamUrl(file.path)) + '" alt="' + escapeAttr(file.name) + '" draggable="false">';
+  }
+  if (isVideoFile(file)) {
+    return '<video src="' + escapeAttr(API.streamUrl(file.path)) + '" controls autoplay preload="metadata"></video>';
+  }
+  return '<div style="padding:40px;text-align:center;color:var(--text2)">' +
+    '<div style="font-size:64px;margin-bottom:16px">' + extIcon(file.name, file.isDir) + '</div>' +
+    '<div>' + escapeHtml(file.name) + '</div>' +
+    '<div style="font-size:12px;margin-top:8px">Preview not available for this file type</div>' +
+  '</div>';
+}
+
+function previewHeaderHtml(file) {
+  var buttons = [-10, -1, 1, 10].map(function(step) {
+    return '<button class="btn btn-icon score-btn" data-score="' + step + '">' +
+      (step > 0 ? '+' + step : step) + '</button>';
+  }).join('');
+  return escapeHtml(file.name) +
+    '<span class="score-slot">' + renderScore(file.rating) + '</span>' +
+    '<span class="score-adjust">' + buttons + '</span>' +
+    '<span class="preview-stats" id="preview-stats"></span>';
+}
+
+function attachPreviewStats(video, file) {
+  if (!video || !previewOverlay) return;
+  var statsEl = previewOverlay.querySelector('#preview-stats');
+  if (!statsEl) return;
+  function fill() {
+    if (!video.videoWidth) return;
+    var sep = ' \u00B7 ';
+    var txt = video.videoWidth + 'x' + video.videoHeight;
+    if (video.duration > 0) txt += sep + Math.round(file.size * 8 / video.duration / 1000) + 'kbps';
+    statsEl.textContent = txt;
+    estimateFps(video, function(fps) {
+      if (fps) statsEl.textContent = txt + sep + fps + 'fps';
+    });
+  }
+  if (video.readyState >= 1) fill();
+  else video.addEventListener('loadedmetadata', fill, { once: true });
+}
+
+function updatePreviewScore() {
+  if (!previewOverlay) return;
+  var file = getCurrentPreviewFile();
+  var slot = previewOverlay.querySelector('.score-slot');
+  if (file && slot) slot.innerHTML = renderScore(file.rating);
+}
+
+function previewVideoEl() {
+  return previewOverlay ? previewOverlay.querySelector('video') : null;
+}
+
+function pausePreviewPlayback() {
+  var video = previewVideoEl();
+  if (!video) return false;
+  var wasPlaying = !video.paused;
+  video.pause();
+  return wasPlaying;
+}
+
+function resumePreviewPlayback() {
+  var video = previewVideoEl();
+  if (video) video.play()['catch'](function() {});
+}
+
+/* Overlays stacked on top of the player own the keyboard while they are open. */
+function suspendPreviewKeys() {
+  if (previewKeyHandler) document.removeEventListener('keydown', previewKeyHandler);
+}
+
+function resumePreviewKeys() {
+  if (!previewOverlay || !previewKeyHandler) return;
+  document.removeEventListener('keydown', previewKeyHandler);
+  document.addEventListener('keydown', previewKeyHandler);
+}
+
+/* Takes a path, not an object: the same file can reach us as a separate
+   record from another listing (the compare picker, for instance). */
+function removePreviewFile(file) {
+  var idx = -1;
+  for (var i = 0; i < previewFiles.length; i++) {
+    if (previewFiles[i].path === file.path) { idx = i; break; }
+  }
+  if (idx >= 0) {
+    previewFiles.splice(idx, 1);
+    if (previewFiles.length === 0) { closePreview(); refresh(); return; }
+    if (idx < currentPreviewIndex) currentPreviewIndex--;
+    if (currentPreviewIndex >= previewFiles.length) currentPreviewIndex = previewFiles.length - 1;
+    refreshPreviewContent();
+  }
+  refresh();
+}
+
+function startPlayerCompare() {
+  var file = getCurrentPreviewFile();
+  if (!file) return;
+  if (!isMediaFile(file)) { Toast.info('Compare works with images and videos'); return; }
+
+  var wasPlaying = pausePreviewPlayback();
+  suspendPreviewKeys();
+
+  FilePicker.open({
+    title: 'Compare "' + file.name + '" with...',
+    startPath: parentDirOf(file.path),
+    excludePath: file.path,
+    onCancel: function() {
+      resumePreviewKeys();
+      if (wasPlaying) resumePreviewPlayback();
+    },
+    onPick: function(other) {
+      CompareView.open({
+        left: file,
+        right: other,
+        onDelete: function(deleted) {
+          removePreviewFile(deleted);
+          pausePreviewPlayback();
+          wasPlaying = false;
+        },
+        onClose: function(info) {
+          resumePreviewKeys();
+          if (info && info.ratingsChanged) { updatePreviewScore(); refresh(); }
+          if (wasPlaying) resumePreviewPlayback();
+        },
+      });
+    },
+  });
 }
 
 function setupVideoElement(video) {
@@ -426,14 +587,44 @@ function onShuffleEnded() {
     .map(function(f, i) { return f.mimeType && f.mimeType.startsWith('video/') ? i : -1; })
     .filter(function(i) { return i >= 0; });
   if (videoIndices.length < 2) { previewShuffleActive = false; return; }
-  var pool = videoIndices.filter(function(i) { return previewShuffleRecent.indexOf(i) < 0; });
-  var pick;
-  if (pool.length === 0) {
-    previewShuffleRecent.length = 0;
-    pick = videoIndices[Math.floor(Math.random() * videoIndices.length)];
-  } else {
-    pick = pool[Math.floor(Math.random() * pool.length)];
+
+  var currentFile = previewFiles[currentPreviewIndex];
+  var currentGroup = currentFile && fileSceneGroups ? fileSceneGroups[currentFile.path] : undefined;
+  var sameGroupIdx = {};
+
+  if (currentGroup !== undefined) {
+    videoIndices.forEach(function(i) {
+      var f = previewFiles[i];
+      if (f && fileSceneGroups[f.path] === currentGroup) sameGroupIdx[i] = true;
+    });
   }
+
+  // Preference tiers: (1) different-group not recent, (2) different-group OK,
+  // (3) same-group not recent, (4) all videos
+  var tiers = [];
+
+  if (currentGroup !== undefined) {
+    // Tier 1: different group, not in recent
+    tiers.push(videoIndices.filter(function(i) { return !sameGroupIdx[i] && previewShuffleRecent.indexOf(i) < 0; }));
+    // Tier 2: different group (allow recent repeats)
+    tiers.push(videoIndices.filter(function(i) { return !sameGroupIdx[i]; }));
+  }
+
+  // Tier 3: not in recent (any group)
+  tiers.push(videoIndices.filter(function(i) { return previewShuffleRecent.indexOf(i) < 0; }));
+  // Tier 4: all videos
+  tiers.push(videoIndices);
+
+  var pick = null;
+  for (var t = 0; t < tiers.length; t++) {
+    if (tiers[t].length > 0) {
+      pick = tiers[t][Math.floor(Math.random() * tiers[t].length)];
+      break;
+    }
+  }
+
+  if (pick === null) { previewShuffleRecent.length = 0; pick = videoIndices[Math.floor(Math.random() * videoIndices.length)]; }
+
   previewShuffleRecent.push(pick);
   var maxRecent = Math.max(3, Math.floor(videoIndices.length / 2));
   if (previewShuffleRecent.length > maxRecent) previewShuffleRecent.shift();
@@ -450,45 +641,15 @@ function refreshPreviewContent() {
   var contentArea = previewOverlay.querySelector('.preview-content');
   var shuffleBtn = previewOverlay.querySelector('#preview-shuffle');
 
-  header.textContent = file.name;
   details.textContent = formatSize(file.size) + ' \u00B7 ' + (file.mimeType || 'Unknown');
   if (shuffleBtn) shuffleBtn.classList.toggle('active', previewShuffleActive);
 
-  var isImage = file.mimeType && file.mimeType.startsWith('image/');
-  var isVideo = file.mimeType && file.mimeType.startsWith('video/');
-
-  var contentHtml = '';
-  if (isImage) {
-    contentHtml = '<img src="' + API.streamUrl(file.path) + '" alt="' + escapeHtml(file.name) + '" draggable="false">';
-  } else if (isVideo) {
-    contentHtml = '<video src="' + API.streamUrl(file.path) + '" controls autoplay preload="metadata"></video>';
-  } else {
-    contentHtml = '<div style="padding:40px;text-align:center;color:var(--text2)">' +
-      '<div style="font-size:64px;margin-bottom:16px">' + extIcon(file.name, file.isDir) + '</div>' +
-      '<div>' + escapeHtml(file.name) + '</div>' +
-      '<div style="font-size:12px;margin-top:8px">Preview not available for this file type</div>' +
-    '</div>';
-  }
-  contentArea.innerHTML = contentHtml;
+  contentArea.innerHTML = previewMediaHtml(file);
+  header.innerHTML = previewHeaderHtml(file);
 
   var video = contentArea.querySelector('video');
   setupVideoElement(video);
-
-  header.innerHTML = escapeHtml(file.name) + ' ' + renderScore(file.rating) + '<span class="score-adjust"><button class="btn btn-icon score-btn" data-score="-10">-10</button><button class="btn btn-icon score-btn" data-score="-1">-1</button><button class="btn btn-icon score-btn" data-score="+1">+1</button><button class="btn btn-icon score-btn" data-score="+10">+10</button></span><span class="preview-stats" id="preview-stats"></span>';
-
-  var statsEl = document.getElementById('preview-stats');
-  function fillVideoStats() {
-    if (!video || !video.videoWidth || !statsEl) return;
-    var sep = ' \u00B7 ';
-    var txt = video.videoWidth + 'x' + video.videoHeight;
-    if (video.duration > 0) txt += sep + Math.round(file.size * 8 / video.duration / 1000) + 'kbps';
-    statsEl.textContent = txt;
-    estimateFps(video, function(fps) {
-      if (fps && statsEl) statsEl.textContent = txt + sep + fps + 'fps';
-    });
-  }
-  if (video && video.readyState >= 1) { fillVideoStats(); }
-  else if (video) { video.addEventListener('loadedmetadata', fillVideoStats, { once: true }); }
+  attachPreviewStats(video, file);
 
   var prevBtn = previewOverlay.querySelector('#preview-prev');
   var nextBtn = previewOverlay.querySelector('#preview-next');
@@ -569,8 +730,8 @@ function openMassPreview() {
       item.innerHTML =
         '<div class="check-wrap"><input type="checkbox"' + (isChecked ? ' checked' : '') + '></div>' +
         (isVideo
-          ? '<video class="preview-media" src="' + API.streamUrl(fi.path) + '" muted loop preload="metadata" playsinline></video>'
-          : '<img class="preview-media" src="' + thumbSrc + '" alt="' + escapeHtml(fi.name) + '" loading="lazy">'
+          ? '<video class="preview-media" src="' + escapeAttr(API.streamUrl(fi.path)) + '" muted loop preload="metadata" playsinline></video>'
+          : '<img class="preview-media" src="' + escapeAttr(thumbSrc) + '" alt="' + escapeAttr(fi.name) + '" loading="lazy">'
         ) +
         '<div class="file-label">' + escapeHtml(fi.name) + '</div>';
       grid.appendChild(item);
@@ -708,43 +869,28 @@ function openPreview(files, index) {
 
   closePreview();
 
-  var isImage = file.mimeType && file.mimeType.startsWith('image/');
-  var isVideo = file.mimeType && file.mimeType.startsWith('video/');
-
   var overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
   overlay.id = 'preview-overlay';
   previewOverlay = overlay;
 
-  var contentHtml = '';
-  if (isImage) {
-    contentHtml = '<img src="' + API.streamUrl(file.path) + '" alt="' + escapeHtml(file.name) + '" draggable="false">';
-  } else if (isVideo) {
-    contentHtml = '<video src="' + API.streamUrl(file.path) + '" controls autoplay preload="metadata"></video>';
-  } else {
-    contentHtml = '<div style="padding:40px;text-align:center;color:var(--text2)">' +
-      '<div style="font-size:64px;margin-bottom:16px">' + extIcon(file.name, file.isDir) + '</div>' +
-      '<div>' + escapeHtml(file.name) + '</div>' +
-      '<div style="font-size:12px;margin-top:8px">Preview not available for this file type</div>' +
-    '</div>';
-  }
-
   overlay.innerHTML =
     '<div style="position:relative">' +
       '<button class="modal-close" id="preview-close">&times;</button>' +
       (files.length > 1 ? '<button class="modal-nav prev" id="preview-prev">&#8249;</button>' : '') +
-      '<div class="preview-content">' + contentHtml + '</div>' +
+      '<div class="preview-content">' + previewMediaHtml(file) + '</div>' +
       (files.length > 1 ? '<button class="modal-nav next" id="preview-next">&#8250;</button>' : '') +
       '<div class="modal-info">' +
         '<div class="info-left">' +
-          '<div class="filename" id="preview-filename">' + escapeHtml(file.name) + renderScore(file.rating) + '<span class="preview-stats" id="preview-stats-init"></span></div>' +
+          '<div class="filename" id="preview-filename">' + previewHeaderHtml(file) + '</div>' +
           '<div class="details" id="preview-details">' + formatSize(file.size) + ' \u00B7 ' + (file.mimeType || 'Unknown') + '</div>' +
         '</div>' +
         '<div class="actions">' +
           '<button class="btn" id="preview-download">Download</button>' +
           '<button class="btn" id="preview-delete">Delete</button>' +
           '<button class="btn" id="preview-info-btn">Info</button>' +
-          '<button class="btn" id="preview-shuffle">Shuffle</button>' +
+          '<button class="btn" id="preview-shuffle" title="Play random videos from this folder">Shuffle</button>' +
+          '<button class="btn" id="preview-compare" title="Compare with another file (C)">Compare</button>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -753,21 +899,7 @@ function openPreview(files, index) {
 
   var video = overlay.querySelector('video');
   setupVideoElement(video);
-  if (video) {
-    var statsEl = document.getElementById('preview-stats-init');
-    function fillInitStats() {
-      if (!video || !video.videoWidth || !statsEl) return;
-      var sep = ' \u00B7 ';
-      var txt = video.videoWidth + 'x' + video.videoHeight;
-      if (video.duration > 0) txt += sep + Math.round(file.size * 8 / video.duration / 1000) + 'kbps';
-      statsEl.textContent = txt;
-      estimateFps(video, function(fps) {
-        if (fps && statsEl) statsEl.textContent = txt + sep + fps + 'fps';
-      });
-    }
-    if (video.readyState >= 2) { fillInitStats(); }
-    else { video.addEventListener('loadeddata', fillInitStats, { once: true }); }
-  }
+  attachPreviewStats(video, file);
 
   function navTo(newIndex) {
     currentPreviewIndex = newIndex;
@@ -787,15 +919,8 @@ function openPreview(files, index) {
     var f = getCurrentPreviewFile();
     if (!f || !confirm('Delete "' + f.name + '"?')) return;
     var res = await API.delete([f.path], false);
-    if (res.success) {
-      previewFiles.splice(currentPreviewIndex, 1);
-      if (previewFiles.length === 0) { closePreview(); refresh(); return; }
-      if (currentPreviewIndex >= previewFiles.length) currentPreviewIndex = previewFiles.length - 1;
-      refreshPreviewContent();
-      refresh();
-    } else {
-      Toast.error(res.error || 'Delete failed');
-    }
+    if (res.success) removePreviewFile(f);
+    else Toast.error(res.error || 'Delete failed');
   };
   overlay.querySelector('#preview-info-btn').addEventListener('click', async function() {
     var f = getCurrentPreviewFile();
@@ -817,17 +942,15 @@ function openPreview(files, index) {
     previewShuffleRecent.length = 0;
     refreshPreviewContent();
   };
+  overlay.querySelector('#preview-compare').onclick = function() { startPlayerCompare(); };
 
   overlay.addEventListener('click', function(e) {
     var btn = e.target.closest('.score-btn');
     if (!btn) return;
     var f = getCurrentPreviewFile();
     if (!f) return;
-    var delta = parseInt(btn.dataset.score);
-    var newRating = Math.max(0, Math.min(100, (f.rating || 0) + delta));
-    f.rating = newRating;
-    API.request('POST', '/api/ratings', { path: f.path, rating: newRating });
-    refreshPreviewContent();
+    setFileRating(f, (f.rating || 0) + parseInt(btn.dataset.score, 10));
+    updatePreviewScore();
   });
 
   var prevBtn = overlay.querySelector('#preview-prev');
@@ -840,12 +963,14 @@ function openPreview(files, index) {
   };
 
   previewKeyHandler = function(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'Escape') { closePreview(); }
     if (e.key === 'ArrowLeft' && currentPreviewIndex > 0) { navTo(currentPreviewIndex - 1); }
     if (e.key === 'ArrowRight' && currentPreviewIndex < previewFiles.length - 1) { navTo(currentPreviewIndex + 1); }
+    if (e.key === 'c' || e.key === 'C') { startPlayerCompare(); }
     if (e.key === 'Delete' || e.key === 'Backspace') {
       var f = getCurrentPreviewFile();
-      if (f && !f.isDir && confirm('Delete "' + f.name + '"?')) {
+      if (f && !f.isDir) {
         var btn = overlay.querySelector('#preview-delete');
         if (btn) btn.click();
       }
@@ -1208,6 +1333,10 @@ function openSideBySide() {
 
   groupByScene(mediaFiles).then(function(groups) {
     sceneGroups = groups;
+    fileSceneGroups = {};
+    groups.forEach(function(g, gi) {
+      g.forEach(function(f) { fileSceneGroups[f.path] = gi; });
+    });
     overlay.remove();
     showSceneList();
   });
@@ -1284,8 +1413,8 @@ function renderFileList() {
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       const sel = State.selected.has(f.name) ? ' selected' : '';
-      const isVideo = f.mimeType?.startsWith('video/');
-      const isImage = f.mimeType?.startsWith('image/');
+      const isVideo = isVideoFile(f);
+      const isImage = isImageFile(f);
 
       let thumbSrc;
       if (f.isDir) { thumbSrc = ''; }
@@ -1295,18 +1424,16 @@ function renderFileList() {
       let thumbHtml;
       if (f.isDir) {
         thumbHtml = `<div class="thumb"><div class="icon-placeholder">&#x1F4C1;</div></div>`;
-      } else if (isImage) {
-        thumbHtml = `<div class="thumb"><img src="${thumbSrc}" alt="${escapeHtml(f.name)}" loading="lazy"></div>`;
-      } else if (isVideo) {
-        thumbHtml = `<div class="thumb"><img src="${thumbSrc}" alt="${escapeHtml(f.name)}" loading="lazy"></div>`;
+      } else if (isImage || isVideo) {
+        thumbHtml = `<div class="thumb"><img src="${escapeAttr(thumbSrc)}" alt="${escapeAttr(f.name)}" loading="lazy"></div>`;
       } else {
         thumbHtml = `<div class="thumb"><div class="icon-placeholder">${extIcon(f.name)}</div></div>`;
       }
 
-      html += `<div class="file-item${sel}" data-idx="${i}" data-path="${escapeHtml(f.path)}">
+      html += `<div class="file-item${sel}" data-idx="${i}" data-path="${escapeAttr(f.path)}">
         ${thumbHtml}
         <div class="name">${escapeHtml(f.name)}</div>
-        <div class="meta">${f.isDir ? 'Folder' : formatSize(f.size)}</div>
+        <div class="meta">${f.isDir ? 'Folder' : formatSize(f.size) + ' ' + renderScore(f.rating)}</div>
       </div>`;
     }
     html += '</div>';
@@ -1354,6 +1481,7 @@ function renderFileList() {
         <td class="col-size">${f.isDir ? '-' : formatSize(f.size)}</td>
         <td class="col-date">${formatDate(f.modTime)}</td>
         <td class="col-type">${f.isDir ? 'Folder' : fileType(f.name)}</td>
+        <td class="col-rating">${f.isDir ? '' : (renderScore(f.rating) || '-')}</td>
       </tr>`;
     }
     html += '</tbody></table>';
@@ -1527,7 +1655,7 @@ function renderBreadcrumb(path) {
   for (const part of parts) {
     current += '/' + part;
     html += `<span class="breadcrumb-sep">/</span>`;
-    html += `<span class="breadcrumb-item" data-path="${escapeHtml(current)}">${escapeHtml(part)}</span>`;
+    html += `<span class="breadcrumb-item" data-path="${escapeAttr(current)}">${escapeHtml(part)}</span>`;
   }
   bar.innerHTML = html;
 
@@ -1601,7 +1729,7 @@ function renderToolbar() {
   toolbar.innerHTML = `
     <div class="brand" id="brand"><span>&#x1F333;</span> ArborForge</div>
     <div class="search-box">
-      <input type="text" id="search-bar" placeholder="Search files..." autocomplete="off" value="${escapeHtml(State.searchQuery)}">
+      <input type="text" id="search-bar" placeholder="Search files..." autocomplete="off" value="${escapeAttr(State.searchQuery)}">
       <button class="search-clear" id="search-clear">&times;</button>
     </div>
     <div class="btn-group">
