@@ -154,8 +154,13 @@ func (tc *ThumbnailCache) Generate(auth *auth.Manager) http.HandlerFunc {
 		key := thumbKey(path, size, info.ModTime().UnixNano(), info.Size())
 		etag := `"` + key[:20] + `"`
 
+		// Only a URL stamped with the file's *current* version may be cached
+		// hard. A stamp left over from an earlier listing still gets a fresh
+		// thumbnail, but must not be frozen in the browser under that URL.
+		versioned := r.URL.Query().Get("v") == fileVersion(info)
+
 		if match := r.Header.Get("If-None-Match"); match != "" && strings.Contains(match, etag) {
-			writeThumbHeaders(w, "", etag, r)
+			writeThumbHeaders(w, "", etag, versioned)
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -172,7 +177,7 @@ func (tc *ThumbnailCache) Generate(auth *auth.Manager) http.HandlerFunc {
 			tc.mem.put(key, entry)
 		}
 
-		writeThumbHeaders(w, entry.contentType, entry.etag, r)
+		writeThumbHeaders(w, entry.contentType, entry.etag, versioned)
 		w.Header().Set("Content-Length", strconv.Itoa(len(entry.body)))
 		if r.Method == http.MethodHead {
 			return
@@ -288,14 +293,14 @@ func thumbKey(path string, size int, modNano, fileSize int64) string {
 	return hex.EncodeToString(h[:16])
 }
 
-func writeThumbHeaders(w http.ResponseWriter, contentType, etag string, r *http.Request) {
+func writeThumbHeaders(w http.ResponseWriter, contentType, etag string, versioned bool) {
 	if contentType != "" {
 		w.Header().Set("Content-Type", contentType)
 	}
 	w.Header().Set("ETag", etag)
-	// A URL carrying the file version can be cached hard; without one the
-	// browser revalidates and usually gets a cheap 304.
-	if r.URL.Query().Get("v") != "" {
+	// A URL carrying the file's current version can be cached hard; anything
+	// else revalidates and usually gets a cheap 304.
+	if versioned {
 		w.Header().Set("Cache-Control", fmt.Sprintf("private, max-age=%d, immutable", thumbImmutableTTL))
 	} else {
 		w.Header().Set("Cache-Control", "private, no-cache")

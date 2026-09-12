@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -29,6 +30,7 @@ type FileInfo struct {
 	SymlinkTarget string `json:"symlinkTarget,omitempty"`
 	MimeType      string `json:"mimeType,omitempty"`
 	Rating        int    `json:"rating"`
+	Version       string `json:"version,omitempty"`
 }
 
 type ListResponse struct {
@@ -353,11 +355,42 @@ func fileInfoToAPI(path string, info fs.FileInfo) FileInfo {
 
 	if !fi.IsDir && !fi.IsSymlink {
 		fi.MimeType = mimeTypeOf(info.Name())
+		fi.Version = fileVersion(info)
 	}
 
 	fi.Rating = GetRating(path)
 
 	return fi
+}
+
+// mediaImmutableTTL is how long a version-stamped media URL may sit in the
+// browser cache. The stamp changes with the file, so this can be generous.
+const mediaImmutableTTL = 604800 // one week
+
+// fileVersion is a short token that changes whenever a file's contents could
+// have. Listings hand it to the frontend, which puts it in thumbnail and
+// stream URLs, so a replaced file is fetched under a URL no cache has seen
+// rather than served stale from one that has.
+//
+// ModTime alone is not enough: it is second-granular over the wire and can be
+// carried across by a copy, so size rides along with the full nanosecond stamp.
+func fileVersion(info fs.FileInfo) string {
+	h := sha256.Sum256(fmt.Appendf(nil, "%d|%d", info.ModTime().UnixNano(), info.Size()))
+	return hex.EncodeToString(h[:8])
+}
+
+// writeMediaCacheHeaders sets the caching policy for raw file bytes. The
+// content is private to the session either way; a URL carrying the file's
+// current version can be cached hard, while anything else must be revalidated
+// or an edited file keeps playing out of the browser cache.
+func writeMediaCacheHeaders(w http.ResponseWriter, r *http.Request, info fs.FileInfo) {
+	version := fileVersion(info)
+	w.Header().Set("ETag", `"`+version+`"`)
+	if r.URL.Query().Get("v") == version {
+		w.Header().Set("Cache-Control", fmt.Sprintf("private, max-age=%d, immutable", mediaImmutableTTL))
+	} else {
+		w.Header().Set("Cache-Control", "private, no-cache")
+	}
 }
 
 func DownloadFile(auth *auth.Manager) http.HandlerFunc {
@@ -378,7 +411,16 @@ func DownloadFile(auth *auth.Manager) http.HandlerFunc {
 			return
 		}
 
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
+			WriteJSON(w, http.StatusNotFound, APIResponse{
+				Success: false, Error: "file not found",
+			})
+			return
+		}
+
 		w.Header().Set("X-Accel-Buffering", "no")
+		writeMediaCacheHeaders(w, r, info)
 		http.ServeFile(w, r, path)
 	}
 	return fn
@@ -419,13 +461,13 @@ func StreamFile(auth *auth.Manager) http.HandlerFunc {
 			return
 		}
 
-		mimeType := mimeTypeOf(path)
-		w.Header().Set("Content-Type", mimeType)
-		w.Header().Set("Content-Length", strconv.FormatInt(stat.Size(), 10))
+		w.Header().Set("Content-Type", mimeTypeOf(path))
 		w.Header().Set("Accept-Ranges", "bytes")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
 		w.Header().Set("X-Accel-Buffering", "no")
+		writeMediaCacheHeaders(w, r, stat)
 
+		// ServeContent fills in Content-Length (the partial one for a range
+		// request) and answers the conditional requests our ETag invites.
 		http.ServeContent(w, r, stat.Name(), stat.ModTime(), file)
 	}
 	return fn

@@ -231,11 +231,11 @@ const CompareView = {
     function mediaHtml(side, file) {
       var id = 'cmp-media-' + side;
       if (isVideoFile(file)) {
-        return '<video id="' + id + '" class="compare-media" src="' + escapeAttr(API.streamUrl(file.path)) + '"' +
+        return '<video id="' + id + '" class="compare-media" src="' + escapeAttr(API.streamFor(file)) + '"' +
           ' controls playsinline preload="auto"></video>';
       }
       if (isImageFile(file)) {
-        return '<img id="' + id + '" class="compare-media" src="' + escapeAttr(API.streamUrl(file.path)) + '"' +
+        return '<img id="' + id + '" class="compare-media" src="' + escapeAttr(API.streamFor(file)) + '"' +
           ' alt="' + escapeAttr(file.name) + '" draggable="false">';
       }
       return '<div class="compare-unsupported">' +

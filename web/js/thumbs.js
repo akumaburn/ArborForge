@@ -6,7 +6,7 @@
    itself, and ThumbQueue makes sure that work happens for tiles the user can
    actually see, a few at a time.
 
-   Depends on globals from app.js: API. */
+   Depends on globals from app.js: API, fileVersion. */
 
 var THUMB_CAPTURE_WIDTH = 256;
 var THUMB_CAPTURE_QUALITY = 0.72;
@@ -23,7 +23,7 @@ const ThumbCache = {
 
   /* Keyed by content identity so a replaced file never shows its old frame. */
   key: function(file) {
-    return file.path + '|' + (file.modTime || '') + '|' + (file.size || 0);
+    return file.path + '|' + fileVersion(file);
   },
 
   get: function(file) {
@@ -111,7 +111,7 @@ const ThumbCache = {
           draw();
         }
       }, { once: true });
-      video.src = API.streamUrl(file.path);
+      video.src = API.streamFor(file);
     });
 
     this.pending[key] = promise;

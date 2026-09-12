@@ -175,7 +175,7 @@ func TestThumbKeyTracksContentIdentity(t *testing.T) {
 
 func TestWriteThumbHeadersCachePolicy(t *testing.T) {
 	versioned := httptest.NewRecorder()
-	writeThumbHeaders(versioned, "image/jpeg", "abc", httptest.NewRequest("GET", "/api/thumb?path=/m/a.png&v=17", nil))
+	writeThumbHeaders(versioned, "image/jpeg", "abc", true)
 	if got := versioned.Header().Get("Cache-Control"); got != "private, max-age=604800, immutable" {
 		t.Errorf("versioned Cache-Control = %q, want an immutable policy", got)
 	}
@@ -187,7 +187,7 @@ func TestWriteThumbHeadersCachePolicy(t *testing.T) {
 	}
 
 	plain := httptest.NewRecorder()
-	writeThumbHeaders(plain, "image/jpeg", "abc", httptest.NewRequest("GET", "/api/thumb?path=/m/a.png", nil))
+	writeThumbHeaders(plain, "image/jpeg", "abc", false)
 	if got := plain.Header().Get("Cache-Control"); got != "private, no-cache" {
 		t.Errorf("unversioned Cache-Control = %q, want revalidation", got)
 	}

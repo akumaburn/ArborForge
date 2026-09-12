@@ -1,3 +1,16 @@
+/* The server stamps each file with a version that changes whenever its
+   contents could have. Media and thumbnail URLs carry it, so a file edited in
+   place is fetched under a URL no cache has seen. Listings from an older
+   server carry no stamp; mtime and size are the next best identity, and if
+   even those are missing we send nothing and the server has the browser
+   revalidate instead. */
+function fileVersion(file) {
+  if (!file) return '';
+  if (file.version) return file.version;
+  const stamp = file.modTime ? Date.parse(file.modTime) : 0;
+  return stamp ? stamp + '-' + (file.size || 0) : '';
+}
+
 const API = {
   async request(method, path, body) {
     const opts = { method, headers: {} };
@@ -33,13 +46,19 @@ const API = {
     if (version) p.set('v', String(version));
     return `/api/thumb?${p}`;
   },
-  /* Versioned by mtime: the response is then cacheable by the browser, and a
+  /* Version-stamped, so the response is cacheable by the browser and a
      replaced file gets a new URL instead of a stale picture. */
   thumbFor(file, size) {
-    const stamp = file && file.modTime ? Date.parse(file.modTime) : 0;
-    return this.thumbnail(file.path, size, stamp || '');
+    return this.thumbnail(file.path, size, fileVersion(file));
   },
-  streamUrl(path) { return `/api/files/stream?path=${encodeURIComponent(path)}`; },
+  streamUrl(path, version) {
+    const p = new URLSearchParams({ path });
+    if (version) p.set('v', version);
+    return `/api/files/stream?${p}`;
+  },
+  /* Always prefer this over streamUrl() when a listing entry is at hand: the
+     stamp is what lets an edited video replace the one the browser cached. */
+  streamFor(file) { return this.streamUrl(file.path, fileVersion(file)); },
   downloadUrl(path) { return `/api/files/download?path=${encodeURIComponent(path)}`; },
   rename(pth, newName) { return this.request('POST', '/api/files/rename', { path: pth, newName }); },
   delete(paths, permanent) { return this.request('POST', '/api/files/delete', { paths, permanent }); },
@@ -391,10 +410,10 @@ function getCurrentPreviewFile() {
 
 function previewMediaHtml(file) {
   if (isImageFile(file)) {
-    return '<img src="' + escapeAttr(API.streamUrl(file.path)) + '" alt="' + escapeAttr(file.name) + '" draggable="false">';
+    return '<img src="' + escapeAttr(API.streamFor(file)) + '" alt="' + escapeAttr(file.name) + '" draggable="false">';
   }
   if (isVideoFile(file)) {
-    return '<video src="' + escapeAttr(API.streamUrl(file.path)) + '" controls autoplay preload="metadata"></video>';
+    return '<video src="' + escapeAttr(API.streamFor(file)) + '" controls autoplay preload="metadata"></video>';
   }
   return '<div style="padding:40px;text-align:center;color:var(--text2)">' +
     '<div style="font-size:64px;margin-bottom:16px">' + extIcon(file.name, file.isDir) + '</div>' +
@@ -679,7 +698,7 @@ function openMassPreview() {
       item.innerHTML =
         '<div class="check-wrap"><input type="checkbox"' + (isChecked ? ' checked' : '') + '></div>' +
         (isVideo
-          ? '<video class="preview-media" src="' + escapeAttr(API.streamUrl(fi.path)) + '" muted loop preload="metadata" playsinline></video>'
+          ? '<video class="preview-media" src="' + escapeAttr(API.streamFor(fi)) + '" muted loop preload="metadata" playsinline></video>'
           : '<img class="preview-media" src="' + escapeAttr(thumbSrc) + '" alt="' + escapeAttr(fi.name) + '" loading="lazy">'
         ) +
         '<div class="file-label">' + escapeHtml(fi.name) + '</div>';
@@ -985,7 +1004,7 @@ function openSideBySide() {
       if (isVideo) {
         var video = document.createElement('video');
         video.muted = true; video.playsInline = true; video.preload = 'auto';
-        video.src = API.streamUrl(file.path);
+        video.src = API.streamFor(file);
         video.play()['catch'](function() {});
         function capture() {
           if (!video.videoWidth || !video.videoHeight) { video.addEventListener('canplay', capture, { once: true }); return; }
@@ -1167,7 +1186,7 @@ function openSideBySide() {
 
       function mediaTag(id, file) {
         var isV = file.mimeType && file.mimeType.startsWith('video/');
-        var src = isV ? API.streamUrl(file.path) : API.thumbFor(file, 512);
+        var src = isV ? API.streamFor(file) : API.thumbFor(file, 512);
         return isV
           ? '<video id="' + id + '" src="' + src + '" controls autoplay loop preload="metadata" playsinline></video>'
           : '<img id="' + id + '" src="' + src + '" draggable="false">';
