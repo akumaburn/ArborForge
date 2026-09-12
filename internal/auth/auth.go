@@ -17,10 +17,10 @@ type Session struct {
 }
 
 type Manager struct {
-	mu          sync.RWMutex
-	sessions    map[string]*Session
-	password    string
-	sessionTTL  time.Duration
+	mu         sync.RWMutex
+	sessions   map[string]*Session
+	password   string
+	sessionTTL time.Duration
 }
 
 func NewManager(cfg *config.Config) (*Manager, error) {

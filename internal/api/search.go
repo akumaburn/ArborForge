@@ -12,12 +12,12 @@ import (
 )
 
 type SearchResult struct {
-	Files    []FileInfo `json:"files"`
-	Query    string     `json:"query"`
-	Path     string     `json:"path"`
-	Elapsed  string     `json:"elapsed"`
-	Total    int        `json:"total"`
-	Truncated bool      `json:"truncated"`
+	Files     []FileInfo `json:"files"`
+	Query     string     `json:"query"`
+	Path      string     `json:"path"`
+	Elapsed   string     `json:"elapsed"`
+	Total     int        `json:"total"`
+	Truncated bool       `json:"truncated"`
 }
 
 func SearchFiles(auth *auth.Manager) http.HandlerFunc {
