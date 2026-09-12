@@ -113,6 +113,12 @@ body {
 .btn-danger { color: var(--danger); }
 .btn-danger:hover { background: var(--danger); border-color: var(--danger); color: white; }
 .btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+/* The list stays put while re-listing, so the button carries the feedback. */
+#refresh-btn.is-busy { color: var(--accent2); }
+#refresh-btn.is-busy > span:first-child {
+  display: inline-block; animation: spin 700ms linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 
 .search-box {
   display: flex; align-items: center; flex: 1; max-width: 400px; min-width: 120px;

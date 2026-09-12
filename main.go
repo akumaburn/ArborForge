@@ -35,6 +35,7 @@ func main() {
 
 	thumbCache := api.NewThumbnailCache(cfg)
 	api.SetAllowRoot(cfg.AllowRoot)
+	api.SetServerVideoThumbs(thumbCache.HasVideoThumbnails())
 	api.InitRatings(cfg.DataDir)
 
 	stopCleanup := make(chan struct{})
@@ -81,6 +82,7 @@ func main() {
 
 	// Thumbnails
 	mux.HandleFunc("/api/thumb", protected(thumbCache.Generate(authMgr)))
+	mux.HandleFunc("/api/thumb/stats", protected(thumbCache.Stats(authMgr)))
 
 	// Ratings
 	mux.HandleFunc("/api/ratings", protected(api.RatingsEndpoint(authMgr)))

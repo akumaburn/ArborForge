@@ -1,8 +1,7 @@
 /* Media file picker: browse folders and pick a single image or video.
-   Depends on globals from app.js: API, ThumbCache, Toast, escapeHtml, escapeAttr,
-   formatSize, renderScore, isVideoFile, isMediaFile. */
+   Depends on globals from app.js: API, State, escapeHtml, escapeAttr, formatSize,
+   renderScore, isVideoFile, isMediaFile - and on thumbs.js for ThumbCache/ThumbQueue. */
 
-var PICKER_THUMB_CONCURRENCY = 3;
 var PICKER_MAX_TILES = 300;
 
 const FilePicker = {
@@ -39,9 +38,7 @@ const FilePicker = {
     var filterText = '';
     var requestId = 0;
     var closed = false;
-    var observer = null;
-    var thumbQueue = [];
-    var thumbActive = 0;
+    var thumbQueue = null;
 
     function close(cancelled) {
       if (closed) return;
@@ -61,47 +58,19 @@ const FilePicker = {
     /* ---------- thumbnails ---------- */
 
     function stopThumbs() {
-      thumbQueue.length = 0;
-      if (observer) { observer.disconnect(); observer = null; }
+      if (thumbQueue) { thumbQueue.stop(); thumbQueue = null; }
     }
 
-    function runThumbJob(job) {
-      thumbActive++;
-      ThumbCache.generateVideoThumb(job.path).then(function(url) {
-        thumbActive--;
-        if (!closed && url && job.img.isConnected) job.img.src = url;
-        pumpThumbs();
-      }, function() {
-        thumbActive--;
-        pumpThumbs();
-      });
-    }
-
-    function pumpThumbs() {
-      while (!closed && thumbActive < PICKER_THUMB_CONCURRENCY && thumbQueue.length > 0) {
-        runThumbJob(thumbQueue.shift());
-      }
-    }
-
-    /* Video thumbnails are captured in the browser, so only do it for tiles
-       the user can actually see. */
-    function observeThumbs() {
-      var pending = body.querySelectorAll('img[data-vpath]');
+    /* Only needed when the server cannot render video frames: then the browser
+       captures them, for visible tiles only. */
+    function startThumbs() {
+      var pending = body.querySelectorAll('img[data-capture]');
       if (pending.length === 0) return;
-      if (!('IntersectionObserver' in window)) {
-        pending.forEach(function(img) { thumbQueue.push({ img: img, path: img.dataset.vpath }); });
-        pumpThumbs();
-        return;
-      }
-      observer = new IntersectionObserver(function(records) {
-        records.forEach(function(rec) {
-          if (!rec.isIntersecting) return;
-          observer.unobserve(rec.target);
-          thumbQueue.push({ img: rec.target, path: rec.target.dataset.vpath });
-        });
-        pumpThumbs();
-      }, { root: body, rootMargin: '200px' });
-      pending.forEach(function(img) { observer.observe(img); });
+      thumbQueue = ThumbQueue.create({ root: body });
+      pending.forEach(function(img) {
+        var file = mediaFiles.filter(function(f) { return f.path === img.dataset.capture; })[0];
+        if (file) thumbQueue.watch(img, file);
+      });
     }
 
     /* ---------- rendering ---------- */
@@ -135,14 +104,15 @@ const FilePicker = {
     function tileHtml(f) {
       var isCurrent = f.path === excludePath;
       var isVideo = isVideoFile(f);
-      var cached = isVideo ? ThumbCache.get(f.path) : null;
-      var src = cached || API.thumbnail(f.path, 256);
-      var capture = isVideo && !cached ? ' data-vpath="' + escapeAttr(f.path) + '"' : '';
+      var cached = isVideo ? ThumbCache.get(f) : null;
+      var src = cached || API.thumbFor(f, 256);
+      var capture = isVideo && !cached && !State.serverVideoThumbs
+        ? ' data-capture="' + escapeAttr(f.path) + '"' : '';
       return '<button class="picker-tile' + (isCurrent ? ' is-current' : '') + '"' +
           ' data-path="' + escapeAttr(f.path) + '"' + (isCurrent ? ' disabled' : '') +
           ' title="' + escapeAttr(f.name) + '">' +
         '<span class="tile-thumb">' +
-          '<img src="' + escapeAttr(src) + '" alt=""' + capture + ' loading="lazy">' +
+          '<img src="' + escapeAttr(src) + '" alt=""' + capture + ' loading="lazy" decoding="async">' +
           (isVideo ? '<span class="tile-kind">&#x25B6;</span>' : '') +
         '</span>' +
         '<span class="tile-name">' + escapeHtml(f.name) + '</span>' +
@@ -189,7 +159,7 @@ const FilePicker = {
         };
       });
 
-      observeThumbs();
+      startThumbs();
     }
 
     /* ---------- navigation ---------- */

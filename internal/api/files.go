@@ -1,8 +1,6 @@
 package api
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,24 +19,25 @@ import (
 )
 
 type FileInfo struct {
-	Name         string `json:"name"`
-	Path         string `json:"path"`
-	IsDir        bool   `json:"isDir"`
-	Size         int64  `json:"size"`
-	ModTime      string `json:"modTime"`
-	Mode         string `json:"mode"`
-	IsSymlink    bool   `json:"isSymlink"`
+	Name          string `json:"name"`
+	Path          string `json:"path"`
+	IsDir         bool   `json:"isDir"`
+	Size          int64  `json:"size"`
+	ModTime       string `json:"modTime"`
+	Mode          string `json:"mode"`
+	IsSymlink     bool   `json:"isSymlink"`
 	SymlinkTarget string `json:"symlinkTarget,omitempty"`
-	MimeType     string `json:"mimeType,omitempty"`
-	Rating       int    `json:"rating"`
+	MimeType      string `json:"mimeType,omitempty"`
+	Rating        int    `json:"rating"`
 }
 
 type ListResponse struct {
-	Files      []FileInfo `json:"files"`
-	CurrentPath string    `json:"currentPath"`
-	ParentPath  string    `json:"parentPath"`
-	DriveInfo  *DriveInfo `json:"driveInfo,omitempty"`
-	TrashDir   string     `json:"trashDir,omitempty"`
+	Files       []FileInfo `json:"files"`
+	CurrentPath string     `json:"currentPath"`
+	ParentPath  string     `json:"parentPath"`
+	DriveInfo   *DriveInfo `json:"driveInfo,omitempty"`
+	TrashDir    string     `json:"trashDir,omitempty"`
+	VideoThumbs bool       `json:"videoThumbs"`
 }
 
 type DriveInfo struct {
@@ -161,6 +160,14 @@ var allowRoot bool
 
 func SetAllowRoot(allowed bool) {
 	allowRoot = allowed
+}
+
+// serverVideoThumbs tells the frontend whether video thumbnails arrive from
+// /api/thumb or have to be captured in the browser.
+var serverVideoThumbs bool
+
+func SetServerVideoThumbs(enabled bool) {
+	serverVideoThumbs = enabled
 }
 
 func resolvePath(p string) string {
@@ -300,8 +307,9 @@ func ListFiles(auth *auth.Manager) http.HandlerFunc {
 				Files:       files,
 				CurrentPath: path,
 				ParentPath:  parentPath,
-				DriveInfo:  driveInfo,
-				TrashDir:   findTrashDir(path),
+				DriveInfo:   driveInfo,
+				TrashDir:    findTrashDir(path),
+				VideoThumbs: serverVideoThumbs,
 			},
 		})
 	}
@@ -474,7 +482,7 @@ func RenameFile(auth *auth.Manager) http.HandlerFunc {
 func DeleteFiles(auth *auth.Manager) http.HandlerFunc {
 	fn := func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Paths    []string `json:"paths"`
+			Paths     []string `json:"paths"`
 			Permanent bool     `json:"permanent"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -687,10 +695,10 @@ func CreateDir(auth *auth.Manager) http.HandlerFunc {
 }
 
 type UploadResult struct {
-	Name   string `json:"name"`
-	Path   string `json:"path"`
-	Size   int64  `json:"size"`
-	Error  string `json:"error,omitempty"`
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Size  int64  `json:"size"`
+	Error string `json:"error,omitempty"`
 }
 
 func UploadFile(auth *auth.Manager) http.HandlerFunc {
@@ -924,9 +932,4 @@ func MountsEndpoint(auth *auth.Manager) http.HandlerFunc {
 		})
 	}
 	return fn
-}
-
-func thumbnailHash(path string) string {
-	h := sha256.Sum256([]byte(path))
-	return hex.EncodeToString(h[:16])
 }

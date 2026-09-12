@@ -28,9 +28,16 @@ const API = {
     const p = new URLSearchParams({ q, path: path || '/' });
     return this.request('GET', `/api/search?${p}`);
   },
-  thumbnail(path, size) {
+  thumbnail(path, size, version) {
     const p = new URLSearchParams({ path, size: size || 256 });
+    if (version) p.set('v', String(version));
     return `/api/thumb?${p}`;
+  },
+  /* Versioned by mtime: the response is then cacheable by the browser, and a
+     replaced file gets a new URL instead of a stale picture. */
+  thumbFor(file, size) {
+    const stamp = file && file.modTime ? Date.parse(file.modTime) : 0;
+    return this.thumbnail(file.path, size, stamp || '');
   },
   streamUrl(path) { return `/api/files/stream?path=${encodeURIComponent(path)}`; },
   downloadUrl(path) { return `/api/files/download?path=${encodeURIComponent(path)}`; },
@@ -57,11 +64,17 @@ const Kb = {
       if (e.ctrlKey || e.metaKey) key.push('Ctrl');
       if (e.shiftKey) key.push('Shift');
       if (e.altKey) key.push('Alt');
-      key.push(e.key);
+      key.push(Kb.keyName(e.key));
       const combo = key.join('+');
       const handler = this.bindings[combo];
       if (handler) { e.preventDefault(); handler(e); }
     });
+  },
+  /* Browsers report a plain letter as lowercase even with Ctrl held, and the
+     spacebar as " ", so normalise before matching the bound names. */
+  keyName(key) {
+    if (key === ' ') return 'Space';
+    return key.length === 1 ? key.toUpperCase() : key;
   },
   bind(combo, fn) { this.bindings[combo] = fn; },
 };
@@ -144,6 +157,7 @@ const State = {
   searchResults: null,
   clipboard: null,
   ratings: {},
+  serverVideoThumbs: true,
 
   init() {
     const view = localStorage.getItem('arborforge-view');
@@ -173,71 +187,6 @@ const State = {
   selectedFiles() {
     return this.currentFiles().filter(f => this.selected.has(f.name));
   },
-};
-
-const ThumbCache = {
-  cache: {},
-  pending: {},
-  maxConcurrency: 4,
-  queue: [],
-
-  clear() {
-    this.cache = {};
-    this.pending = {};
-    this.queue = [];
-  },
-
-  get(path) { return this.cache[path]; },
-
-  generateVideoThumb(path) {
-    if (this.cache[path]) return Promise.resolve(this.cache[path]);
-    if (this.pending[path]) return this.pending[path];
-    var self = this;
-    var p = new Promise(function(resolve) {
-      var video = document.createElement('video');
-      video.crossOrigin = 'anonymous';
-      video.preload = 'metadata';
-      video.muted = true;
-      video.playsInline = true;
-      video.src = API.streamUrl(path);
-      var timeout = setTimeout(function() { video.remove(); resolve(null); }, 10000);
-      video.onloadedmetadata = function() {
-        video.currentTime = Math.min(0.04, video.duration / 2 || 0.04);
-        video.onseeked = function() {
-          var W = 160, H = Math.round(160 * (video.videoHeight / (video.videoWidth || 1)));
-          var c = document.createElement('canvas');
-          c.width = W; c.height = H;
-          c.getContext('2d').drawImage(video, 0, 0, W, H);
-          video.remove();
-          clearTimeout(timeout);
-          var url = c.toDataURL('image/jpeg', 70);
-          self.cache[path] = url;
-          resolve(url);
-        };
-        video.onerror = function() { video.remove(); clearTimeout(timeout); resolve(null); };
-      };
-      video.onerror = function() { video.remove(); clearTimeout(timeout); resolve(null); };
-    });
-    this.pending[path] = p;
-    return p;
-  },
-
-  generateForFiles(files) {
-    var toGen = files.filter(function(f) {
-      if (f.isDir) return false;
-      var m = f.mimeType || '';
-      if (m.startsWith('video/')) return !this.cache[f.path];
-      return false;
-    }, this);
-    if (toGen.length === 0) return;
-    var idx = 0;
-    function next() {
-      if (idx >= toGen.length) return;
-      var f = toGen[idx++];
-      ThumbCache.generateVideoThumb(f.path).then(next, next);
-    }
-    for (var i = 0; i < this.maxConcurrency; i++) next();
-  }
 };
 
 const Toast = {
@@ -722,7 +671,7 @@ function openMassPreview() {
       var globalIdx = offset + i;
       var isVideo = fi.mimeType && fi.mimeType.startsWith('video/');
       var isChecked = checked[globalIdx] ? ' checked' : '';
-      var thumbSrc = API.thumbnail(fi.path, 320);
+      var thumbSrc = API.thumbFor(fi, 320);
 
       var item = document.createElement('div');
       item.className = 'mass-preview-item' + isChecked;
@@ -1050,7 +999,7 @@ function openSideBySide() {
         img.crossOrigin = 'anonymous';
         img.onload = function() { processImage(img, img.naturalWidth, img.naturalHeight); };
         img.onerror = function() { clearTimeout(timeout); resolve(null); };
-        img.src = API.thumbnail(file.path, 256);
+        img.src = API.thumbFor(file, 256);
       }
     });
   }
@@ -1125,7 +1074,7 @@ function openSideBySide() {
         '<h3>Select a scene to compare</h3>' +
         sceneGroups.map(function(g, gi) {
           var thumbs = g.slice(0, 5).map(function(f) {
-            return '<img src="' + API.thumbnail(f.path, 64) + '">';
+            return '<img src="' + escapeAttr(API.thumbFor(f, 64)) + '" alt="" loading="lazy">';
           }).join('');
           var done = sceneCompleted[gi];
           return '<button class="compare-scene-btn" data-gi="' + gi + '">' +
@@ -1218,7 +1167,7 @@ function openSideBySide() {
 
       function mediaTag(id, file) {
         var isV = file.mimeType && file.mimeType.startsWith('video/');
-        var src = isV ? API.streamUrl(file.path) : API.thumbnail(file.path, 512);
+        var src = isV ? API.streamUrl(file.path) : API.thumbFor(file, 512);
         return isV
           ? '<video id="' + id + '" src="' + src + '" controls autoplay loop preload="metadata" playsinline></video>'
           : '<img id="' + id + '" src="' + src + '" draggable="false">';
@@ -1391,11 +1340,45 @@ function showSearchResults(results, query) {
   document.getElementById('search-bar').value = query;
 }
 
+/* Identity of what the list is showing. While it stays the same, a re-render
+   keeps the reader where they were; when it changes they are looking at
+   different content, so the list starts at the top. */
+function listContentKey() {
+  return [State.path, State.searchQuery, State.sort, State.order, State.view].join('\u0000');
+}
+
+let renderedListKey = null;
+let gridThumbQueue = null;
+
+function restoreListScroll(container, previousTop, sameContent) {
+  if (!sameContent) { container.scrollTop = 0; return; }
+  var maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+  container.scrollTop = Math.min(previousTop, maxTop);
+}
+
+/* Selection is a class flip, so clicking a file in a folder of thousands does
+   not rebuild the whole list (and cannot lose the scroll position). */
+function updateSelectionClasses() {
+  const files = State.currentFiles();
+  const container = document.getElementById('file-container');
+  if (container) {
+    container.querySelectorAll('[data-idx]').forEach(function(el) {
+      var f = files[parseInt(el.dataset.idx, 10)];
+      el.classList.toggle('selected', !!(f && State.selected.has(f.name)));
+    });
+  }
+  renderSelectionBar();
+}
+
 function renderFileList() {
   const files = State.currentFiles();
   const container = document.getElementById('file-container');
   const view = State.view;
-  const hasSelection = State.selected.size > 0;
+  const previousTop = container.scrollTop;
+  const sameContent = listContentKey() === renderedListKey;
+  renderedListKey = listContentKey();
+
+  if (gridThumbQueue) { gridThumbQueue.stop(); gridThumbQueue = null; }
 
   if (!files || files.length === 0) {
     container.innerHTML = `
@@ -1416,16 +1399,17 @@ function renderFileList() {
       const isVideo = isVideoFile(f);
       const isImage = isImageFile(f);
 
-      let thumbSrc;
-      if (f.isDir) { thumbSrc = ''; }
-      else if (isVideo) { thumbSrc = ThumbCache.get(f.path) || API.thumbnail(f.path); }
-      else { thumbSrc = API.thumbnail(f.path); }
-
       let thumbHtml;
       if (f.isDir) {
         thumbHtml = `<div class="thumb"><div class="icon-placeholder">&#x1F4C1;</div></div>`;
       } else if (isImage || isVideo) {
-        thumbHtml = `<div class="thumb"><img src="${escapeAttr(thumbSrc)}" alt="${escapeAttr(f.name)}" loading="lazy"></div>`;
+        /* Videos fall back to a frame captured here only when the server
+           cannot render them. */
+        const captured = isVideo ? ThumbCache.get(f) : null;
+        const needsCapture = isVideo && !captured && !State.serverVideoThumbs;
+        const thumbSrc = captured || API.thumbFor(f, 256);
+        thumbHtml = `<div class="thumb"><img src="${escapeAttr(thumbSrc)}" alt="${escapeAttr(f.name)}"` +
+          ` loading="lazy" decoding="async"${needsCapture ? ` data-capture="${i}"` : ''}></div>`;
       } else {
         thumbHtml = `<div class="thumb"><div class="icon-placeholder">${extIcon(f.name)}</div></div>`;
       }
@@ -1438,25 +1422,8 @@ function renderFileList() {
     }
     html += '</div>';
     container.innerHTML = html;
-
-    container.querySelectorAll('.file-item').forEach((el) => {
-      el.addEventListener('click', (e) => {
-        handleFileClick(e, parseInt(el.dataset.idx));
-      });
-      el.addEventListener('dblclick', (e) => {
-        handleFileDblClick(parseInt(el.dataset.idx));
-      });
-      el.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        const idx = parseInt(el.dataset.idx);
-        if (!e.ctrlKey && !e.metaKey) {
-          State.clearSelection();
-          State.selected.add(files[idx].name);
-          renderFileList();
-        }
-        showContextMenu(e.clientX, e.clientY, files[idx]);
-      });
-    });
+    restoreListScroll(container, previousTop, sameContent);
+    startGridCaptures(container, files);
   } else {
     let html = '<table class="file-list"><thead><tr>';
     const sortCols = [
@@ -1486,37 +1453,64 @@ function renderFileList() {
     }
     html += '</tbody></table>';
     container.innerHTML = html;
-
-    container.querySelectorAll('th[data-sort]').forEach(th => {
-      th.addEventListener('click', () => {
-        const key = th.dataset.sort;
-        if (State.sort === key) State.order = State.order === 'asc' ? 'desc' : 'asc';
-        else { State.sort = key; State.order = 'asc'; }
-        refresh();
-      });
-    });
-
-    container.querySelectorAll('tr[data-idx]').forEach(tr => {
-      tr.addEventListener('click', (e) => {
-        handleFileClick(e, parseInt(tr.dataset.idx));
-      });
-      tr.addEventListener('dblclick', (e) => {
-        handleFileDblClick(parseInt(tr.dataset.idx));
-      });
-      tr.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        const idx = parseInt(tr.dataset.idx);
-        if (!e.ctrlKey && !e.metaKey) {
-          State.clearSelection();
-          State.selected.add(files[idx].name);
-          renderFileList();
-        }
-        showContextMenu(e.clientX, e.clientY, files[idx]);
-      });
-    });
+    restoreListScroll(container, previousTop, sameContent);
   }
 
   renderSelectionBar();
+}
+
+/* Only videos the browser has to decode itself need watching; server-rendered
+   thumbnails are plain lazy-loaded images. */
+function startGridCaptures(container, files) {
+  const pending = container.querySelectorAll('img[data-capture]');
+  if (pending.length === 0) return;
+  gridThumbQueue = ThumbQueue.create({ root: container });
+  pending.forEach(function(img) {
+    const f = files[parseInt(img.dataset.capture, 10)];
+    if (f) gridThumbQueue.watch(img, f);
+  });
+}
+
+function sortBy(key) {
+  if (State.sort === key) State.order = State.order === 'asc' ? 'desc' : 'asc';
+  else { State.sort = key; State.order = 'asc'; }
+  refresh();
+}
+
+/* One listener per event type for the whole list, whatever its size. */
+function setupFileListEvents() {
+  const container = document.getElementById('file-container');
+
+  function rowIndex(target) {
+    const el = target.closest ? target.closest('.file-item, tr[data-idx]') : null;
+    return el ? parseInt(el.dataset.idx, 10) : -1;
+  }
+
+  container.addEventListener('click', (e) => {
+    const th = e.target.closest('th[data-sort]');
+    if (th) { sortBy(th.dataset.sort); return; }
+    const idx = rowIndex(e.target);
+    if (idx >= 0) handleFileClick(e, idx);
+  });
+
+  container.addEventListener('dblclick', (e) => {
+    const idx = rowIndex(e.target);
+    if (idx >= 0) handleFileDblClick(idx);
+  });
+
+  container.addEventListener('contextmenu', (e) => {
+    const idx = rowIndex(e.target);
+    if (idx < 0) return;
+    e.preventDefault();
+    const files = State.currentFiles();
+    if (!files[idx]) return;
+    if (!e.ctrlKey && !e.metaKey) {
+      State.clearSelection();
+      State.selected.add(files[idx].name);
+      updateSelectionClasses();
+    }
+    showContextMenu(e.clientX, e.clientY, files[idx]);
+  });
 }
 
 function handleFileClick(e, idx) {
@@ -1526,18 +1520,15 @@ function handleFileClick(e, idx) {
 
   if (e.ctrlKey || e.metaKey) {
     State.toggleSelect(f.name);
-    renderFileList();
   } else if (e.shiftKey && State.selected.size > 0) {
     const lastSelected = files.findIndex(f => State.selected.has(f.name));
-    if (lastSelected >= 0) {
-      State.selectRange(lastSelected, idx);
-      renderFileList();
-    }
+    if (lastSelected < 0) return;
+    State.selectRange(lastSelected, idx);
   } else {
     State.clearSelection();
     State.selected.add(f.name);
-    renderFileList();
   }
+  updateSelectionClasses();
 }
 
 function handleFileDblClick(idx) {
@@ -1702,7 +1693,7 @@ function renderSelectionBar() {
     Dialogs.copyMove(paths);
   };
   bar.querySelector('#sel-delete').onclick = () => Dialogs.deleteConfirm(paths);
-  bar.querySelector('#sel-clear').onclick = () => { State.clearSelection(); renderFileList(); };
+  bar.querySelector('#sel-clear').onclick = () => { State.clearSelection(); updateSelectionClasses(); };
 }
 
 function renderToolbar() {
@@ -1761,12 +1752,7 @@ function renderToolbar() {
 
   // Sort buttons
   toolbar.querySelectorAll('.sort-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const key = btn.dataset.sort;
-      if (State.sort === key) State.order = State.order === 'asc' ? 'desc' : 'asc';
-      else { State.sort = key; State.order = 'asc'; }
-      refresh();
-    });
+    btn.addEventListener('click', () => sortBy(btn.dataset.sort));
   });
 
   document.getElementById('view-grid').onclick = () => { State.view = 'grid'; State.saveView(); renderFileList(); };
@@ -1836,15 +1822,21 @@ function navigateTo(path) {
   refresh();
 }
 
-var lastThumbPath = '';
-
 async function refresh() {
-  if (State.path !== lastThumbPath) { ThumbCache.clear(); lastThumbPath = State.path; }
   renderBreadcrumb(State.path);
   renderToolbar();
 
   const container = document.getElementById('file-container');
-  container.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text3)">Loading...</div>';
+  /* Re-listing the same view keeps the current rows on screen: no flash, and
+     the scroll position survives because the container never empties. */
+  const sameContent = listContentKey() === renderedListKey && container.querySelector('.file-grid, .file-list');
+  const refreshBtn = document.getElementById('refresh-btn');
+  if (sameContent) {
+    if (refreshBtn) refreshBtn.classList.add('is-busy');
+  } else {
+    container.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text3)">Loading...</div>';
+    renderedListKey = null;
+  }
 
   let res;
   if (State.searchQuery) {
@@ -1858,9 +1850,10 @@ async function refresh() {
       State.files = res.data.files || [];
     }
   }
+  if (refreshBtn) refreshBtn.classList.remove('is-busy');
   if (res.success) {
     if (res.data.driveInfo) renderDriveInfoFrom(res.data.driveInfo);
-    ThumbCache.generateForFiles(State.currentFiles());
+    if (typeof res.data.videoThumbs === 'boolean') State.serverVideoThumbs = res.data.videoThumbs;
   } else {
     State.files = [];
     container.innerHTML = `<div class="empty-state">
@@ -1955,7 +1948,7 @@ async function uploadFiles(path, fileList) {
 /* ==================== KEYBOARD SHORTCUTS ==================== */
 
 function setupKeyboardShortcuts() {
-  Kb.bind('Ctrl+A', () => { State.selectAll(); renderFileList(); });
+  Kb.bind('Ctrl+A', () => { State.selectAll(); updateSelectionClasses(); });
   Kb.bind('Ctrl+C', () => {
     const files = State.selectedFiles();
     if (files.length > 0) {
@@ -2004,7 +1997,7 @@ function setupKeyboardShortcuts() {
     const newIdx = lastSelected > 0 ? lastSelected - 1 : sorted.length - 1;
     State.clearSelection();
     State.selected.add(sorted[newIdx].name);
-    renderFileList();
+    updateSelectionClasses();
     document.querySelector(`[data-idx="${newIdx}"]`)?.scrollIntoView({ block: 'nearest' });
   });
   Kb.bind('ArrowDown', () => {
@@ -2015,7 +2008,7 @@ function setupKeyboardShortcuts() {
     const newIdx = lastSelected < sorted.length - 1 ? lastSelected + 1 : 0;
     State.clearSelection();
     State.selected.add(sorted[newIdx].name);
-    renderFileList();
+    updateSelectionClasses();
     document.querySelector(`[data-idx="${newIdx}"]`)?.scrollIntoView({ block: 'nearest' });
   });
   Kb.bind('Home', () => { navigateTo('/'); });
@@ -2035,6 +2028,7 @@ async function initApp() {
   State.init();
   Kb.init();
   setupKeyboardShortcuts();
+  setupFileListEvents();
   setupDragDrop();
 
   await refresh();

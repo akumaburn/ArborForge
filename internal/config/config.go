@@ -13,6 +13,7 @@ type Config struct {
 	Password    string
 	SessionTTL  int
 	ThumbDir    string
+	ThumbMemMB  int
 	DataDir     string
 	LogRequests bool
 	AllowRoot   bool
@@ -23,6 +24,7 @@ func Load() (*Config, error) {
 		Port:        8080,
 		SessionTTL:  604800,
 		ThumbDir:    "/tmp/arborforge-thumbs",
+		ThumbMemMB:  192,
 		DataDir:     "/tmp/arborforge-data",
 		LogRequests: true,
 		AllowRoot:   false,
@@ -51,6 +53,14 @@ func Load() (*Config, error) {
 
 	if v := os.Getenv("ARBORFORGE_THUMB_DIR"); v != "" {
 		cfg.ThumbDir = v
+	}
+
+	if v := os.Getenv("ARBORFORGE_THUMB_MEM_MB"); v != "" {
+		mb, err := strconv.Atoi(v)
+		if err != nil || mb < 0 {
+			return nil, fmt.Errorf("invalid ARBORFORGE_THUMB_MEM_MB: %s", v)
+		}
+		cfg.ThumbMemMB = mb
 	}
 
 	if v := os.Getenv("ARBORFORGE_DATA_DIR"); v != "" {

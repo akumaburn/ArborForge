@@ -19,11 +19,12 @@ Single binary, zero runtime dependencies.
 - Recursive search with depth-limit protection
 - Sort by name, date, size, type, and score
 - Multi-file selection with bulk download/move/copy/delete
+- **Built for large folders** — thousands of files per folder: thumbnails load only for what is on screen, selecting a file repaints just that tile, and **Refresh keeps your scroll position** instead of throwing you back to the top
 - Keyboard shortcuts (with modal-aware guard to prevent conflicts)
 - Password-protected web interface with persistent sessions (7-day TTL)
 - Responsive, touch/VR-friendly UI (adaptive grid, hover-reveal controls)
 - REST API for automation
-- **Client-side video thumbnails** — real frames captured to canvas, no SVG placeholders
+- **Real thumbnails for images and videos**, cached in RAM, on disk and in the browser — see [Thumbnails](#thumbnails)
 - No cloud services or external dependencies
 
 ## Quick Start
@@ -35,6 +36,9 @@ export ARBORFORGE_PASSWORD=your_password
 
 # Open http://localhost:8080
 ```
+
+`ffmpeg` on `PATH` is optional. With it, video thumbnails are rendered on the
+server; without it, the browser captures frames itself for the tiles you can see.
 
 ## Installation
 
@@ -53,7 +57,8 @@ sudo ./install.sh
 | `ARBORFORGE_PASSWORD` | required | Web interface password |
 | `ARBORFORGE_PORT` | 8080 | HTTP server port |
 | `ARBORFORGE_SESSION_TTL` | 604800 (7d) | Session expiry in seconds |
-| `ARBORFORGE_THUMB_DIR` | /tmp/arborforge-thumbs | Thumbnail cache |
+| `ARBORFORGE_THUMB_DIR` | /tmp/arborforge-thumbs | Thumbnail disk cache |
+| `ARBORFORGE_THUMB_MEM_MB` | 192 | Thumbnail RAM cache budget (0 disables it) |
 | `ARBORFORGE_DATA_DIR` | /tmp/arborforge-data | Persistent data (ratings) |
 | `ARBORFORGE_LOG` | true | Request logging |
 | `ARBORFORGE_ALLOW_ROOT` | false | Allow browsing /root |
@@ -77,7 +82,8 @@ All endpoints require `X-Session-Token` header or session cookie.
 | POST | `/api/files/mkdir` | Create folder |
 | GET | `/api/files/info?path=` | File metadata + drive info |
 | GET | `/api/search?q=&path=` | Search files (depth-limited) |
-| GET | `/api/thumb?path=&size=` | Thumbnail generation |
+| GET | `/api/thumb?path=&size=&v=` | Thumbnail (`v` = file version, enables immutable caching) |
+| GET | `/api/thumb/stats` | Thumbnail cache counters and worker limits |
 | GET | `/api/ratings?path=` | Get rating for path |
 | POST | `/api/ratings` | Set rating (0–100) |
 | GET | `/api/mounts` | List mount points |
@@ -105,6 +111,30 @@ All endpoints require `X-Session-Token` header or session cookie.
 | Space | In player compare: play/pause both |
 | Esc | Close modal / preview |
 
+## Thumbnails
+
+Opening a folder of several thousand files asks for one thumbnail per file, so
+each one is rendered once and then answered from the cheapest place that still
+has it:
+
+1. **Browser** — thumbnail URLs carry the file's modification time (`v=`), so
+   they are served `immutable` for a week. Revisiting a folder issues no
+   thumbnail requests at all; a replaced file gets a new URL and a new frame.
+2. **RAM** — a least-recently-used cache (`ARBORFORGE_THUMB_MEM_MB`, 192 MB by
+   default) holds the hottest thumbnails, evicting against a byte budget.
+3. **Disk** — `ARBORFORGE_THUMB_DIR`, keyed by path, size, mtime and file size,
+   so it survives restarts and is cleaned weekly.
+
+Rendering itself is bounded and deduplicated: concurrent requests for the same
+thumbnail collapse into one render, image decodes are capped at one per CPU, and
+ffmpeg runs at most four at a time. Video frames come from ffmpeg when it is
+installed; otherwise the browser captures them with a canvas, a few at a time,
+and keeps the results in an in-page LRU of object URLs.
+
+The client only asks for what it needs. Tiles are lazy images watched by an
+`IntersectionObserver`, so scrolling streams thumbnails in rather than firing
+thousands of requests on open.
+
 ## Building
 
 ```bash
@@ -116,9 +146,10 @@ go build -o arborforge -ldflags="-s -w" .
 - **Backend**: Go single binary with embedded web assets (`//go:embed web/*`)
 - **Session auth**: bcrypt password, in-memory sessions with periodic cleanup
 - **Ratings**: JSON file in `$ARBORFORGE_DATA_DIR/ratings.json`
-- **Thumbnails**: Server-side for images (Catmull-Rom scaling), client-side for videos (canvas capture)
+- **Thumbnails**: Server-side rendering (Catmull-Rom scaling for images, ffmpeg for video frames) behind a RAM LRU, a disk cache and versioned immutable URLs; browser canvas capture as the video fallback
 - **Scene detection**: 160×120 block-hash (16×12 grid of 10×10 grayscale blocks) with aspect-ratio gating
-- **Frontend**: Vanilla JS SPA, no build tools or npm — `app.js` (shell, browser, player), `file-picker.js` (media chooser), `compare-view.js` (pairwise compare)
+- **Frontend**: Vanilla JS SPA, no build tools or npm — `app.js` (shell, browser, player), `thumbs.js` (thumbnail cache and viewport queue), `file-picker.js` (media chooser), `compare-view.js` (pairwise compare)
+- **Large folders**: one delegated listener per event for the whole list, selection as a class flip rather than a re-render, and scroll restored whenever the folder, search, sort and view are unchanged
 
 ## License
 
