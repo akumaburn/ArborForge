@@ -16,6 +16,7 @@
 - `internal/api/thumb.go` - Thumbnail rendering (images, ffmpeg video frames), HTTP caching, `/api/thumb/stats`
 - `internal/api/thumbcache.go` - Thumbnail RAM LRU and single-flight render collapsing
 - `web/` - Embedded SPA frontend: `js/app.js` (shell, file browser, preview player), `js/thumbs.js` (client thumbnail LRU + viewport capture queue), `js/file-picker.js` (browse-and-pick media dialog), `js/compare-view.js` (pairwise compare), `css/style.css`
+- `docs/media/` - README demo video, screenshots and their `CREDITS.md`
 - `install.sh` - Auto-installation script
 - `arborforge.service` - systemd unit
 
