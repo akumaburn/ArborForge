@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -235,15 +234,6 @@ func ListFiles(auth *auth.Manager) http.HandlerFunc {
 			return
 		}
 
-		sortBy := r.URL.Query().Get("sort")
-		if sortBy == "" {
-			sortBy = "name"
-		}
-		order := r.URL.Query().Get("order")
-		if order == "" {
-			order = "asc"
-		}
-
 		files := make([]FileInfo, 0, len(entries))
 		for _, entry := range entries {
 			if strings.HasPrefix(entry.Name(), ".") {
@@ -260,38 +250,7 @@ func ListFiles(auth *auth.Manager) http.HandlerFunc {
 			files = append(files, fileInfoToAPI(fullPath, info))
 		}
 
-		sort.Slice(files, func(i, j int) bool {
-			if files[i].IsDir != files[j].IsDir {
-				return files[i].IsDir
-			}
-			var cmp bool
-			switch sortBy {
-			case "size":
-				cmp = files[i].Size < files[j].Size
-			case "date":
-				cmp = files[i].ModTime < files[j].ModTime
-			case "type":
-				extI := strings.ToLower(filepath.Ext(files[i].Name))
-				extJ := strings.ToLower(filepath.Ext(files[j].Name))
-				if extI != extJ {
-					cmp = extI < extJ
-				} else {
-					cmp = strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
-				}
-			case "rating":
-				if files[i].Rating != files[j].Rating {
-					cmp = files[i].Rating < files[j].Rating
-				} else {
-					cmp = strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
-				}
-			default:
-				cmp = strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
-			}
-			if order == "desc" {
-				return !cmp
-			}
-			return cmp
-		})
+		sortFiles(files, r.URL.Query().Get("sort"), r.URL.Query().Get("order"))
 
 		parentPath := filepath.Dir(path)
 		if parentPath == path {

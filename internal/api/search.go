@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -43,16 +42,11 @@ func SearchFiles(auth *auth.Manager) http.HandlerFunc {
 		start := time.Now()
 		query := strings.ToLower(q)
 		maxResults := 1000
-		var results []FileInfo
+		results := []FileInfo{}
 
 		searchDir(searchPath, query, &results, maxResults)
 
-		sort.Slice(results, func(i, j int) bool {
-			if results[i].IsDir != results[j].IsDir {
-				return results[i].IsDir
-			}
-			return strings.ToLower(results[i].Name) < strings.ToLower(results[j].Name)
-		})
+		sortFiles(results, r.URL.Query().Get("sort"), r.URL.Query().Get("order"))
 
 		if len(results) > maxResults {
 			results = results[:maxResults]

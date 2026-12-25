@@ -13,6 +13,7 @@
 - `internal/auth/` - Session management, bcrypt password auth
 - `internal/api/files.go` - All file operations (list, rename, delete, move, copy, mkdir, upload, info, mounts)
 - `internal/api/search.go` - Recursive file search
+- `internal/api/sort.go` - Sort order shared by folder listings and search results
 - `internal/api/thumb.go` - Thumbnail rendering (images, ffmpeg video frames), HTTP caching, `/api/thumb/stats`
 - `internal/api/thumbcache.go` - Thumbnail RAM LRU and single-flight render collapsing
 - `web/` - Embedded SPA frontend: `js/app.js` (shell, file browser, preview player), `js/thumbs.js` (client thumbnail LRU + viewport capture queue), `js/file-picker.js` (browse-and-pick media dialog), `js/compare-view.js` (pairwise compare), `css/style.css`
@@ -32,11 +33,11 @@
 - Use `api.WriteJSON(w, status, api.APIResponse{...})` for JSON responses
 - All file operation handlers take `auth *auth.Manager` and return `http.HandlerFunc`
 - Blocked system paths: /proc, /sys, /dev, /run. /root blocked unless ALLOW_ROOT=true
-- Sort/order params: sort=name|size|date|type, order=asc|desc
+- Sort/order params: sort=name|size|date|type|rating, order=asc|desc (folders first, unrated files last)
 - Frontend uses `State` object for all app state
 
 ## Tests
-- `go test ./...` - unit tests for the thumbnail cache primitives (`internal/api/thumbcache_test.go`)
+- `go test ./...` - unit tests in `internal/api/`: thumbnail cache primitives, media cache headers, listing sort order and search
 - No frontend test suite: exercise the UI in a browser, and the API with curl against /api/login, /api/files, /api/search, /api/files/rename, etc.
 
 ## Dependencies

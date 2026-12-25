@@ -1,6 +1,6 @@
 /* Pairwise compare view: two media files side by side with synced playback.
    Depends on globals from app.js: API, Toast, escapeHtml, escapeAttr, extIcon,
-   formatSize, estimateFps, renderScore, parentDirOf, setFileRating,
+   formatSize, estimateFps, renderScoreSlot, parentDirOf, setFileRating,
    isVideoFile, isImageFile — and on FilePicker for swapping the compared file. */
 
 var CMP_SEP = ' · ';
@@ -150,10 +150,6 @@ const CompareView = {
 
     /* ---------- ratings ---------- */
 
-    function scoreMarkup(file) {
-      return file.rating > 0 ? renderScore(file.rating) : '<span class="score-badge score-none">&ndash;</span>';
-    }
-
     function adjustScore(side, delta) {
       var file = fileFor(side);
       var next = Math.max(0, Math.min(100, (file.rating || 0) + delta));
@@ -161,7 +157,7 @@ const CompareView = {
       setFileRating(file, next);
       ratingsChanged = true;
       var holder = overlay.querySelector('#cmp-score-' + side);
-      if (holder) holder.innerHTML = scoreMarkup(file);
+      if (holder) holder.innerHTML = renderScoreSlot(file.rating);
     }
 
     /* ---------- file swapping / deleting ---------- */
@@ -263,7 +259,7 @@ const CompareView = {
         '<div class="compare-meta">' +
           '<div class="compare-name" id="cmp-name-' + side + '"></div>' +
           '<div class="compare-actions">' +
-            '<span id="cmp-score-' + side + '">' + scoreMarkup(file) + '</span>' +
+            '<span class="score-slot" id="cmp-score-' + side + '">' + renderScoreSlot(file.rating) + '</span>' +
             '<span class="score-adjust">' + scoreBtns + '</span>' +
             '<div class="spacer"></div>' +
             audioBtn +

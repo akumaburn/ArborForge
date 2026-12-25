@@ -353,8 +353,9 @@ body {
 .col-rating { width: 90px; text-align: center; font-size: 12px; }
 .file-grid .file-item .meta .score-badge { font-size: 9px; padding: 0 4px; }
 .score-adjust { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: middle; }
-.score-slot { margin-left: 6px; }
-.score-slot:empty { margin-left: 0; }
+/* As wide as the widest score (100), so a changing score moves nothing. */
+.score-slot { display: inline-block; margin-left: 6px; font-size: 11px; font-family: var(--mono); }
+.score-slot .score-badge { box-sizing: border-box; min-width: calc(3ch + 12px); text-align: center; }
 .score-btn { padding: 2px 6px !important; font-size: 11px !important; min-width: auto !important; }
 .preview-stats { display: block; font-size: 11px; color: var(--text3); margin-top: 6px; font-family: var(--mono); letter-spacing: 0.3px; }
 
@@ -563,6 +564,7 @@ body {
 }
 .compare-pair .compare-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .compare-pair .compare-actions .spacer { flex: 1; min-width: 8px; }
+.compare-pair .compare-actions .score-slot,
 .compare-pair .compare-actions .score-adjust { margin-left: 0; }
 .compare-pair .cmp-audio.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 .score-badge.score-none { background: var(--bg3); color: var(--text3); }

@@ -21,14 +21,14 @@ Single binary, zero runtime dependencies.
 - **Side-by-side compare** — full round-robin comparison tool for images and videos. Groups files by first-frame similarity (block-hash at 120px with 95% threshold), then runs every file against every other file. Tracks wins and converts to a 1–100 score: `score = round(wins / (N−1) × 100)`. Videos are synced (seek, play/pause). Supports images and videos together.
 - **Player compare** — a **Compare** button next to Shuffle in the preview player picks any other image or video (browse to any folder) and puts the two side by side: synced seek/play/pause, per-side resolution/bitrate/FPS, audio solo, scoring and delete, plus swap sides and change the compared file without leaving the view.
 - **Star rating → Score (1-100)** — rate files with +/- buttons in the preview modal. Scores get a color-coded badge (red→green).
-- **Sort by score** — rated files first, unrated last
+- **Sort by score** — highest first, or lowest first on a second click; unrated files always come last
 - **Inline image viewer** with prev/next navigation
 - **Inline video playback** with resolution, bitrate, and FPS stats
 - **Video looping** in single preview; **shuffle mode** plays random videos with repeat-spacing
 - Rename, delete (trash-aware), move/copy files and folders
 - Create folders, drag-and-drop upload with progress
 - Recursive search with depth-limit protection
-- Sort by name, date, size, type, and score
+- Sort folders and search results by name, date, size, type, and score
 - Multi-file selection with bulk download/move/copy/delete
 - **Built for large folders** — thousands of files per folder: thumbnails load only for what is on screen, selecting a file repaints just that tile, and **Refresh keeps your scroll position** instead of throwing you back to the top
 - Keyboard shortcuts (with modal-aware guard to prevent conflicts)
@@ -92,7 +92,7 @@ All endpoints require `X-Session-Token` header or session cookie.
 | POST | `/api/files/copy` | Move/copy files |
 | POST | `/api/files/mkdir` | Create folder |
 | GET | `/api/files/info?path=` | File metadata + drive info |
-| GET | `/api/search?q=&path=` | Search files (depth-limited) |
+| GET | `/api/search?q=&path=&sort=&order=` | Search files (depth-limited) |
 | GET | `/api/thumb?path=&size=&v=` | Thumbnail (`v` = file version, enables immutable caching) |
 | GET | `/api/thumb/stats` | Thumbnail cache counters and worker limits |
 | GET | `/api/ratings?path=` | Get rating for path |

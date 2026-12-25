@@ -37,8 +37,10 @@ const API = {
     if (order) p.set('order', order);
     return this.request('GET', `/api/files?${p}`);
   },
-  search(q, path) {
+  search(q, path, sort, order) {
     const p = new URLSearchParams({ q, path: path || '/' });
+    if (sort) p.set('sort', sort);
+    if (order) p.set('order', order);
     return this.request('GET', `/api/search?${p}`);
   },
   thumbnail(path, size, version) {
@@ -120,6 +122,11 @@ function scoreColor(s) {
 function renderScore(rating) {
   if (!rating || rating <= 0) return '';
   return '<span class="score-badge" style="background:' + scoreColor(rating) + '">' + rating + '</span>';
+}
+/* For a .score-slot next to score buttons: always a badge, so the slot is
+   never empty and the buttons beside it stay put. */
+function renderScoreSlot(rating) {
+  return renderScore(rating) || '<span class="score-badge score-none">&ndash;</span>';
 }
 
 function setFileRating(file, rating) {
@@ -428,7 +435,7 @@ function previewHeaderHtml(file) {
       (step > 0 ? '+' + step : step) + '</button>';
   }).join('');
   return escapeHtml(file.name) +
-    '<span class="score-slot">' + renderScore(file.rating) + '</span>' +
+    '<span class="score-slot">' + renderScoreSlot(file.rating) + '</span>' +
     '<span class="score-adjust">' + buttons + '</span>' +
     '<span class="preview-stats" id="preview-stats"></span>';
 }
@@ -455,7 +462,7 @@ function updatePreviewScore() {
   if (!previewOverlay) return;
   var file = getCurrentPreviewFile();
   var slot = previewOverlay.querySelector('.score-slot');
-  if (file && slot) slot.innerHTML = renderScore(file.rating);
+  if (file && slot) slot.innerHTML = renderScoreSlot(file.rating);
 }
 
 function previewVideoEl() {
@@ -1351,14 +1358,6 @@ function renderLogin() {
   input.focus();
 }
 
-function showSearchResults(results, query) {
-  State.searchResults = results.files;
-  State.searchQuery = query;
-  State.clearSelection();
-  renderFileList();
-  document.getElementById('search-bar').value = query;
-}
-
 /* Identity of what the list is showing. While it stays the same, a re-render
    keeps the reader where they were; when it changes they are looking at
    different content, so the list starts at the top. */
@@ -1490,9 +1489,10 @@ function startGridCaptures(container, files) {
   });
 }
 
+/* A new column starts ascending, except scores, where the best come first. */
 function sortBy(key) {
   if (State.sort === key) State.order = State.order === 'asc' ? 'desc' : 'asc';
-  else { State.sort = key; State.order = 'asc'; }
+  else { State.sort = key; State.order = key === 'rating' ? 'desc' : 'asc'; }
   refresh();
 }
 
@@ -1740,7 +1740,7 @@ function renderToolbar() {
     <div class="brand" id="brand"><span>&#x1F333;</span> ArborForge</div>
     <div class="search-box">
       <input type="text" id="search-bar" placeholder="Search files..." autocomplete="off" value="${escapeAttr(State.searchQuery)}">
-      <button class="search-clear" id="search-clear">&times;</button>
+      <button class="search-clear" id="search-clear" style="display:${State.searchQuery ? 'block' : 'none'}">&times;</button>
     </div>
     <div class="btn-group">
       <button class="btn" id="new-folder" title="New folder"><span>&#x1F4C1;</span><span class="label"> New</span></button>
@@ -1787,23 +1787,21 @@ function renderToolbar() {
     document.getElementById('search-clear').style.display = q ? 'block' : 'none';
     if (q.length >= 2) {
       searchTimeout = setTimeout(() => doSearch(q), 300);
-    } else if (q.length === 0 && State.searchQuery) {
-      State.searchResults = null;
-      State.searchQuery = '';
-      renderFileList();
+    } else if (q.length === 0) {
+      clearSearch();
     }
   };
   searchBar.onkeydown = (e) => {
-    if (e.key === 'Escape') { searchBar.value = ''; State.searchResults = null; State.searchQuery = ''; renderFileList(); }
-    if (e.key === 'Enter' && searchBar.value.trim().length > 0) doSearch(searchBar.value.trim());
+    if (e.key !== 'Escape' && e.key !== 'Enter') return;
+    clearTimeout(searchTimeout);
+    const q = searchBar.value.trim();
+    if (e.key === 'Escape') clearSearch();
+    else if (q.length > 0) doSearch(q);
   };
 
   document.getElementById('search-clear').onclick = () => {
-    searchBar.value = '';
-    State.searchResults = null;
-    State.searchQuery = '';
-    renderFileList();
-    searchBar.focus();
+    clearTimeout(searchTimeout);
+    clearSearch();
   };
 }
 
@@ -1817,16 +1815,28 @@ function renderDriveInfoFrom(di) {
     '<div class="drive-bar"><div class="drive-bar-fill" style="width:' + pct.toFixed(0) + '%;background:' + color + '"></div></div>';
 }
 
-let currentSearchPromise = null;
-
 async function doSearch(query) {
-  const promise = API.search(query, State.path);
-  currentSearchPromise = promise;
-  const res = await promise;
-  if (promise !== currentSearchPromise) return;
-  if (res.success) {
-    showSearchResults(res.data, query);
+  State.searchQuery = query;
+  State.clearSelection();
+  updateSelectionClasses();
+  const searchBar = document.getElementById('search-bar');
+  if (searchBar.value.trim() !== query) searchBar.value = query;
+  await loadFileList();
+}
+
+/* Back to the folder. It is listed again because the sort order or the files
+   may have changed while the results were showing. */
+function clearSearch() {
+  if (State.searchQuery) {
+    State.searchResults = null;
+    State.searchQuery = '';
+    State.clearSelection();
+    refresh();
   }
+  const searchBar = document.getElementById('search-bar');
+  searchBar.value = '';
+  document.getElementById('search-clear').style.display = 'none';
+  searchBar.focus();
 }
 
 /* ==================== NAVIGATION ==================== */
@@ -1857,32 +1867,38 @@ async function refresh() {
     renderedListKey = null;
   }
 
-  let res;
-  if (State.searchQuery) {
-    res = await API.search(State.searchQuery, State.path);
-    if (res.success) {
-      State.searchResults = res.data.files;
-    }
-  } else {
-    res = await API.list(State.path, State.sort, State.order);
-    if (res.success) {
-      State.files = res.data.files || [];
-    }
-  }
+  await loadFileList();
   if (refreshBtn) refreshBtn.classList.remove('is-busy');
-  if (res.success) {
-    if (res.data.driveInfo) renderDriveInfoFrom(res.data.driveInfo);
-    if (typeof res.data.videoThumbs === 'boolean') State.serverVideoThumbs = res.data.videoThumbs;
-  } else {
+}
+
+let latestListRequest = 0;
+
+/* Fetches and renders what State asks for: the search results while a search
+   is active, the folder otherwise. Only the latest request may render, so a
+   slow response cannot replace the list with one in an outdated order. */
+async function loadFileList() {
+  const request = ++latestListRequest;
+  const searching = !!State.searchQuery;
+  const res = searching
+    ? await API.search(State.searchQuery, State.path, State.sort, State.order)
+    : await API.list(State.path, State.sort, State.order);
+  if (request !== latestListRequest) return;
+
+  if (!res.success) {
     State.files = [];
-    container.innerHTML = `<div class="empty-state">
+    State.searchResults = null;
+    document.getElementById('file-container').innerHTML = `<div class="empty-state">
       <div class="icon">&#x26A0;&#xFE0F;</div>
       <h3>Error</h3>
-      <p>${escapeHtml(res.error || 'Failed to load directory')}</p>
+      <p>${escapeHtml(res.error || (searching ? 'Search failed' : 'Failed to load directory'))}</p>
     </div>`;
     return;
   }
 
+  if (searching) State.searchResults = res.data.files;
+  else State.files = res.data.files;
+  if (res.data.driveInfo) renderDriveInfoFrom(res.data.driveInfo);
+  if (typeof res.data.videoThumbs === 'boolean') State.serverVideoThumbs = res.data.videoThumbs;
   renderFileList();
 }
 
