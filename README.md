@@ -3,6 +3,17 @@
 Browser-based file manager for Linux. Self-hosted, lightweight, fast.
 Single binary, zero runtime dependencies.
 
+[![ArborForge demo: mass preview, a 2,440-file folder, synced compare and round-robin ranking](docs/media/demo-preview.webp)](docs/media/arborforge-demo.mp4)
+
+**[Watch the full demo](docs/media/arborforge-demo.mp4)** (80 seconds, no sound)
+
+| | |
+|:---:|:---:|
+| [![Photo folder in grid view with score badges](docs/media/browse.webp)](docs/media/browse.webp)<br>Browse with thumbnails and scores | [![Nine videos playing in a 3 by 3 grid](docs/media/mass-preview.webp)](docs/media/mass-preview.webp)<br>Mass preview with bulk select |
+| [![Two encodes of the same clip side by side](docs/media/compare.webp)](docs/media/compare.webp)<br>Synced side-by-side compare | [![Video player with resolution, bitrate and frame rate](docs/media/player.webp)](docs/media/player.webp)<br>Player with stats and scoring |
+
+<sub>Demo media is openly licensed stock footage and photos. See [credits](docs/media/CREDITS.md).</sub>
+
 ## Features
 
 - Browse all mounted drives and filesystems
